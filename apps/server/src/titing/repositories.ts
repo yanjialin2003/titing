@@ -13,14 +13,23 @@ import {
   HumanReviewRepository,
   PluginConfig,
   PluginConfigRepository,
+  PRRevisionRecord,
+  PRRevisionRepository,
+  PullRequestRecord,
+  PullRequestRepository,
   RepairGoal,
   RepairGoalRepository,
   TaskListQuery,
   TaskRepository,
   TaskTransition,
   TaskTransitionRepository,
-  TitingTask
+  TitingTask,
+  WorkflowArtifact,
+  WorkflowArtifactRepository,
+  WorkflowPhaseRecord,
+  WorkflowPhaseRepository
 } from "@titing/plugin-api";
+import { TitingError } from "@titing/core";
 import { randomUUID } from "node:crypto";
 import { DatabaseClient } from "./database";
 
@@ -517,6 +526,188 @@ export class PgHumanReviewRepository implements HumanReviewRepository {
   }
 }
 
+export class PgWorkflowPhaseRepository implements WorkflowPhaseRepository {
+  constructor(private readonly pool: DatabaseClient) {}
+
+  async upsert(record: WorkflowPhaseRecord): Promise<void> {
+    await this.pool.query("update workflow_phases set is_current = 0 where task_id = $1", [record.taskId]);
+    await this.pool.query(
+      `insert into workflow_phases (id, task_id, phase, status, reason, created_at, updated_at, is_current)
+       values ($1,$2,$3,$4,$5,$6,$7,1)
+       on conflict (id) do update set
+         task_id = excluded.task_id,
+         phase = excluded.phase,
+         status = excluded.status,
+         reason = excluded.reason,
+         updated_at = excluded.updated_at,
+         is_current = 1`,
+      [
+        record.id,
+        record.taskId,
+        record.phase,
+        record.status,
+        record.reason,
+        record.createdAt,
+        record.updatedAt
+      ]
+    );
+  }
+
+  async findCurrentByTaskId(taskId: string): Promise<WorkflowPhaseRecord | null> {
+    const result = await this.pool.query(
+      "select * from workflow_phases where task_id = $1 order by is_current desc, updated_at desc, created_at desc, id desc limit 1",
+      [taskId]
+    );
+    return result.rows[0] ? mapWorkflowPhase(result.rows[0]) : null;
+  }
+
+  async listByTaskId(taskId: string): Promise<WorkflowPhaseRecord[]> {
+    const result = await this.pool.query(
+      "select * from workflow_phases where task_id = $1 order by created_at asc",
+      [taskId]
+    );
+    return result.rows.map(mapWorkflowPhase);
+  }
+}
+
+export class PgWorkflowArtifactRepository implements WorkflowArtifactRepository {
+  constructor(private readonly pool: DatabaseClient) {}
+
+  async upsert(record: WorkflowArtifact): Promise<void> {
+    const owner = await this.pool.query(
+      "select * from workflow_artifacts where repo = $1 and branch = $2 and path = $3 and task_id <> $4 limit 1",
+      [record.repo, record.branch, record.path, record.taskId]
+    );
+    if (owner.rows[0]) {
+      throw new TitingError("Workflow artifact path is already owned by another task");
+    }
+    await this.pool.query(
+      `insert into workflow_artifacts (
+        id, task_id, repo, branch, type, path, schema_version, metadata_json, created_at, updated_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+      on conflict (id) do update set
+        task_id = excluded.task_id,
+        repo = excluded.repo,
+        branch = excluded.branch,
+        type = excluded.type,
+        path = excluded.path,
+        schema_version = excluded.schema_version,
+        metadata_json = excluded.metadata_json,
+        updated_at = excluded.updated_at`,
+      [
+        record.id,
+        record.taskId,
+        record.repo,
+        record.branch,
+        record.type,
+        record.path,
+        record.schemaVersion,
+        JSON.stringify(encodeJsonObject(record.metadata)),
+        record.createdAt,
+        record.updatedAt
+      ]
+    );
+  }
+
+  async findByTaskId(taskId: string): Promise<WorkflowArtifact[]> {
+    const result = await this.pool.query(
+      "select * from workflow_artifacts where task_id = $1 order by created_at asc",
+      [taskId]
+    );
+    return result.rows.map(mapWorkflowArtifact);
+  }
+}
+
+export class PgPullRequestRepository implements PullRequestRepository {
+  constructor(private readonly pool: DatabaseClient) {}
+
+  async upsert(record: PullRequestRecord): Promise<void> {
+    await this.pool.query(
+      `insert into pull_requests (
+        id, task_id, provider, url, source_branch, target_branch, status, goal_completion,
+        risk_summary_json, last_synced_at, created_at, updated_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      on conflict (id) do update set
+        task_id = excluded.task_id,
+        provider = excluded.provider,
+        url = excluded.url,
+        source_branch = excluded.source_branch,
+        target_branch = excluded.target_branch,
+        status = excluded.status,
+        goal_completion = excluded.goal_completion,
+        risk_summary_json = excluded.risk_summary_json,
+        last_synced_at = excluded.last_synced_at,
+        updated_at = excluded.updated_at`,
+      [
+        record.id,
+        record.taskId,
+        record.provider,
+        record.url,
+        record.sourceBranch,
+        record.targetBranch,
+        record.status,
+        record.goalCompletion,
+        JSON.stringify(encodeJsonObject(record.riskSummary)),
+        record.lastSyncedAt,
+        record.createdAt,
+        record.updatedAt
+      ]
+    );
+  }
+
+  async findByTaskId(taskId: string): Promise<PullRequestRecord | null> {
+    const result = await this.pool.query(
+      "select * from pull_requests where task_id = $1 order by updated_at desc limit 1",
+      [taskId]
+    );
+    return result.rows[0] ? mapPullRequest(result.rows[0]) : null;
+  }
+}
+
+export class PgPrRevisionRepository implements PRRevisionRepository {
+  constructor(private readonly pool: DatabaseClient) {}
+
+  async upsert(record: PRRevisionRecord): Promise<void> {
+    await this.pool.query(
+      `insert into pr_revisions (
+        id, task_id, pull_request_id, source, status, feedback_json, required_changes_json,
+        constraints_json, artifact_path, created_at, updated_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      on conflict (id) do update set
+        task_id = excluded.task_id,
+        pull_request_id = excluded.pull_request_id,
+        source = excluded.source,
+        status = excluded.status,
+        feedback_json = excluded.feedback_json,
+        required_changes_json = excluded.required_changes_json,
+        constraints_json = excluded.constraints_json,
+        artifact_path = excluded.artifact_path,
+        updated_at = excluded.updated_at`,
+      [
+        record.id,
+        record.taskId,
+        record.pullRequestId,
+        record.source,
+        record.status,
+        JSON.stringify(encodeJsonArray(record.feedback)),
+        JSON.stringify(encodeJsonObjectArray(record.requiredChanges)),
+        JSON.stringify(encodeJsonArray(record.constraints)),
+        record.artifactPath,
+        record.createdAt,
+        record.updatedAt
+      ]
+    );
+  }
+
+  async findByPullRequestId(pullRequestId: string): Promise<PRRevisionRecord[]> {
+    const result = await this.pool.query(
+      "select * from pr_revisions where pull_request_id = $1 order by created_at asc",
+      [pullRequestId]
+    );
+    return result.rows.map(mapPrRevision);
+  }
+}
+
 function mapTask(row: Record<string, unknown>): TitingTask {
   return {
     id: String(row.id),
@@ -667,11 +858,78 @@ function mapHumanReview(row: Record<string, unknown>): HumanReview {
   };
 }
 
+function mapWorkflowPhase(row: Record<string, unknown>): WorkflowPhaseRecord {
+  return {
+    id: String(row.id),
+    taskId: String(row.task_id),
+    phase: row.phase as WorkflowPhaseRecord["phase"],
+    status: row.status as WorkflowPhaseRecord["status"],
+    reason: String(row.reason),
+    createdAt: toDate(row.created_at),
+    updatedAt: toDate(row.updated_at)
+  };
+}
+
+function mapWorkflowArtifact(row: Record<string, unknown>): WorkflowArtifact {
+  return {
+    id: String(row.id),
+    taskId: String(row.task_id),
+    repo: String(row.repo),
+    branch: String(row.branch),
+    type: row.type as WorkflowArtifact["type"],
+    path: String(row.path),
+    schemaVersion: Number(row.schema_version),
+    metadata: decodeJsonObject(row.metadata_json),
+    createdAt: toDate(row.created_at),
+    updatedAt: toDate(row.updated_at)
+  };
+}
+
+function mapPullRequest(row: Record<string, unknown>): PullRequestRecord {
+  const riskSummary = decodeJsonObject(row.risk_summary_json);
+  return {
+    id: String(row.id),
+    taskId: String(row.task_id),
+    provider: row.provider as PullRequestRecord["provider"],
+    url: String(row.url),
+    sourceBranch: String(row.source_branch),
+    targetBranch: String(row.target_branch),
+    status: row.status as PullRequestRecord["status"],
+    goalCompletion: Number(row.goal_completion),
+    riskSummary: {
+      high: Number(riskSummary.high ?? 0),
+      medium: Number(riskSummary.medium ?? 0),
+      low: Number(riskSummary.low ?? 0)
+    },
+    lastSyncedAt: row.last_synced_at ? toDate(row.last_synced_at) : null,
+    createdAt: toDate(row.created_at),
+    updatedAt: toDate(row.updated_at)
+  };
+}
+
+function mapPrRevision(row: Record<string, unknown>): PRRevisionRecord {
+  return {
+    id: String(row.id),
+    taskId: String(row.task_id),
+    pullRequestId: String(row.pull_request_id),
+    source: row.source as PRRevisionRecord["source"],
+    status: row.status as PRRevisionRecord["status"],
+    feedback: decodeJsonArray(row.feedback_json),
+    requiredChanges: decodeRequiredChanges(row.required_changes_json),
+    constraints: decodeJsonArray(row.constraints_json),
+    artifactPath: String(row.artifact_path),
+    createdAt: toDate(row.created_at),
+    updatedAt: toDate(row.updated_at)
+  };
+}
+
 /** 列中原生 JSON 对象与信封格式 `{ schemaVersion, data }` 双兼容，迁移期可共存。 */
 type JsonEnvelope<T> = {
   schemaVersion: string;
   data: T;
 };
+
+type RequiredChange = PRRevisionRecord["requiredChanges"][number];
 
 function encodeJsonArray(values: string[]): JsonEnvelope<string[]> {
   return {
@@ -681,6 +939,13 @@ function encodeJsonArray(values: string[]): JsonEnvelope<string[]> {
 }
 
 function encodeJsonObject(values: Record<string, unknown>): JsonEnvelope<Record<string, unknown>> {
+  return {
+    schemaVersion: JSON_SCHEMA_VERSION,
+    data: values
+  };
+}
+
+function encodeJsonObjectArray<T extends Record<string, unknown>>(values: T[]): JsonEnvelope<T[]> {
   return {
     schemaVersion: JSON_SCHEMA_VERSION,
     data: values
@@ -707,6 +972,28 @@ function decodeJsonObject(value: unknown): Record<string, unknown> {
     return parsed.data;
   }
   return {};
+}
+
+function decodeRequiredChanges(value: unknown): RequiredChange[] {
+  const parsed = parseJsonValue(value);
+  const data = isJsonEnvelope(parsed) ? parsed.data : parsed;
+  if (!Array.isArray(data)) {
+    return [];
+  }
+  return data.flatMap((item) => {
+    if (!isPlainObject(item)) {
+      return [];
+    }
+    const type = item.type;
+    if (type !== "code" && type !== "test" && type !== "documentation" && type !== "constraint") {
+      return [];
+    }
+    return [{ type, instruction: String(item.instruction ?? "") }];
+  });
+}
+
+function toDate(value: unknown): Date {
+  return value instanceof Date ? value : new Date(String(value));
 }
 
 function parseJsonValue(value: unknown): unknown {

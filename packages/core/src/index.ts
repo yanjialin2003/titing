@@ -5,6 +5,9 @@
  */
 export * from "./titing/errors";
 export * from "./titing/state-machine";
+export * from "./titing/sdlc-state-machine";
+export * from "./titing/goal-verifier";
+export * from "./titing/sdlc-service";
 export * from "./titing/plugin-runtime";
 export * from "./titing/services";
 export * from "./titing/task-command-service";

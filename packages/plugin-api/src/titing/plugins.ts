@@ -10,7 +10,8 @@ import {
   PluginManifest,
   RepairGoal,
   RiskLevel,
-  TitingTask
+  TitingTask,
+  WorkflowPhase
 } from "./models";
 import { AuditEvent } from "./models/identity";
 import { ObservabilityEvent } from "./events";
@@ -311,6 +312,46 @@ export type NotificationMessage = {
   metadata: Record<string, unknown>;
 };
 
+export type GoalVerificationEvidence = {
+  criterionId: string;
+  status: "passed" | "failed" | "needs_human";
+  source: "quality" | "manual_review" | "artifact";
+  detail: string;
+};
+
+export type RiskSuggestion = {
+  level: RiskLevel;
+  source: "quality" | "intelligence" | "governance";
+  description: string;
+  affectedPaths: string[];
+};
+
+export type PullRequestCreateInput = {
+  taskId: string;
+  title: string;
+  body: string;
+  sourceBranch: string;
+  targetBranch: string;
+};
+
+export type PullRequestFeedback = {
+  id: string;
+  source: "reviewer_comment" | "review_decision" | "task_board_comment";
+  body: string;
+  required: boolean;
+  createdAt: Date;
+};
+
+export type HumanReviewRequestType = "design_goal_approval" | "pr_review_feedback" | "release_approval";
+
+export type WorkflowNotificationPayload = {
+  taskId: string;
+  workflowPhase: WorkflowPhase;
+  requestType: HumanReviewRequestType;
+  artifactPaths: string[];
+  reason: string;
+};
+
 export interface TaskSourcePlugin extends RuntimePlugin {
   kind: "task-source";
   pullTasks(): Promise<TitingTask[]>;
@@ -390,6 +431,13 @@ export interface PlatformPlugin extends RuntimePlugin {
   openHumanReview(review: HumanReview): Promise<void>;
 }
 
+export interface PullRequestPlatformPlugin extends RuntimePlugin {
+  kind: "platform";
+  createPullRequest(input: PullRequestCreateInput): Promise<{ url: string; provider: "github" | "gitlab" | "custom" }>;
+  updatePullRequest(input: { pullRequestUrl: string; body: string }): Promise<void>;
+  syncFeedback(pullRequestUrl: string): Promise<PullRequestFeedback[]>;
+}
+
 export interface TaskIntegrationPlugin extends RuntimePlugin {
   kind: "task-integration";
   pullTasks(): Promise<TitingTask[]>;
@@ -459,7 +507,8 @@ export type PluginContractPlugin =
   | ObservabilityPlugin
   | NotificationPlugin
   | IntelligencePlugin
-  | PlatformPlugin;
+  | PlatformPlugin
+  | PullRequestPlatformPlugin;
 
 export type PluginContractMap = {
   "task-source": TaskSourcePlugin;
@@ -470,7 +519,7 @@ export type PluginContractMap = {
   observability: ObservabilityPlugin;
   notification: NotificationPlugin;
   intelligence: IntelligencePlugin;
-  platform: PlatformPlugin;
+  platform: PlatformPlugin | PullRequestPlatformPlugin;
 };
 
 export const PLUGIN_CONTRACT_KINDS = [

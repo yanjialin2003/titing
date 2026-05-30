@@ -1,4 +1,4 @@
-import { HumanReply, TitingTask } from "@titing/plugin-api";
+import { HumanReply, HumanReview, HumanReviewRequestType, TitingTask } from "@titing/plugin-api";
 
 /**
  * 人工介入：**ingestReply** 在进程内做 `replyId` 去重（与集成侧 `seenReplyIds` 互补，防双投）；
@@ -7,6 +7,16 @@ import { HumanReply, TitingTask } from "@titing/plugin-api";
 type HumanHost = {
   recoverTask(id: string, operator?: string, reason?: string): Promise<TitingTask>;
   markNeedsHuman(id: string, reason?: string, operator?: string): Promise<TitingTask>;
+};
+
+export const SDLC_HUMAN_REVIEW_REQUEST_TYPES = [
+  "design_goal_approval",
+  "pr_review_feedback",
+  "release_approval"
+] as const satisfies readonly HumanReviewRequestType[];
+
+export type SdlcHumanReview = HumanReview & {
+  requestType: HumanReviewRequestType;
 };
 
 export class HumanInterventionService {

@@ -14,7 +14,7 @@
 npm run migration:run -w apps/server
 ```
 
-当前 schema 由以下迁移文件名维护（均位于服务端迁移目录）：001_initial.sql、002_indexes_and_external_id_scope.sql、003_json_schema_envelopes.sql。
+当前 schema 由以下迁移文件名维护（均位于服务端迁移目录）：001_initial.sql、002_indexes_and_external_id_scope.sql、003_json_schema_envelopes.sql、004_human_reviews_and_agent_leases.sql、005_task_source_identity.sql、006_goal_driven_sdlc.sql。
 
 ## 表说明
 
@@ -185,6 +185,107 @@ Goal Loop 修复目标表。
 - config_json
 - updated_at
 
+### 表 workflow_phases
+
+Goal-Driven SDLC 当前阶段表，由 migration 006 新增。
+
+关键字段：
+
+- id
+- task_id
+- phase
+- status
+- reason
+- is_current
+- created_at
+- updated_at
+
+说明：
+
+- phase 使用 `WorkflowPhase` 枚举，例如 `WaitingDesignApproval`、`GoalExecution`、`WaitingPRReview`、`WaitingReleaseApproval`、`Done`。
+- status 使用 `active`、`waiting`、`completed`、`deferred`、`rejected`。
+- is_current 标记每个 task 当前生效的阶段；写入新阶段时同 task 旧阶段会清除该标记，避免同毫秒时间戳下当前阶段查询不稳定。
+
+### 表 workflow_artifacts
+
+Goal-Driven SDLC 产物索引表，由 migration 006 新增。
+
+关键字段：
+
+- id
+- task_id
+- repo
+- branch
+- type
+- path
+- schema_version
+- metadata_json
+- created_at
+- updated_at
+
+约束：
+
+- (task_id, type, path) 唯一
+- (repo, branch, path) 唯一，避免不同任务在同一 repo/branch 写入同一路径产物
+
+说明：
+
+- metadata_json 使用 JSON envelope 存储。
+- type 使用 `WorkflowArtifactType`，覆盖 design、goal、goal_report、risk_report、pr_description、revision、revision_report、release_note、code。
+
+### 表 pull_requests
+
+Goal-Driven SDLC PR/MR 记录表，由 migration 006 新增。
+
+关键字段：
+
+- id
+- task_id
+- provider
+- url
+- source_branch
+- target_branch
+- status
+- goal_completion
+- risk_summary_json
+- last_synced_at
+- created_at
+- updated_at
+
+约束：
+
+- url 唯一
+
+说明：
+
+- provider 当前支持 `github`、`gitlab`、`custom`。
+- status 覆盖 draft、waiting_review、changes_requested、approved、rejected、merged、closed。
+- risk_summary_json 使用 JSON envelope 存储 high / medium / low 数量摘要。
+
+### 表 pr_revisions
+
+Goal-Driven SDLC PR 修订记录表，由 migration 006 新增。
+
+关键字段：
+
+- id
+- task_id
+- pull_request_id
+- source
+- status
+- feedback_json
+- required_changes_json
+- constraints_json
+- artifact_path
+- created_at
+- updated_at
+
+说明：
+
+- source 当前支持 `reviewer_comment`、`review_decision`、`task_board_comment`。
+- status 当前支持 pending、running、completed、failed。
+- feedback_json、required_changes_json、constraints_json 均使用 JSON envelope 存储。
+
 ## JSON Envelope 约定
 
 以下字段统一使用 { schemaVersion, data } envelope 存储：
@@ -197,6 +298,11 @@ Goal Loop 修复目标表。
 - repair_goals.done_when_json
 - eval_results.report_json
 - plugin_configs.config_json
+- workflow_artifacts.metadata_json
+- pull_requests.risk_summary_json
+- pr_revisions.feedback_json
+- pr_revisions.required_changes_json
+- pr_revisions.constraints_json
 
 补充说明：
 
@@ -237,6 +343,11 @@ Goal Loop 修复目标表。
 - eval_results_task_created_idx
 - agents_status_executor_updated_idx
 - plugin_configs_kind_enabled_priority_idx
+- idx_workflow_phases_task_id
+- idx_workflow_phases_task_current
+- idx_workflow_artifacts_task_type_path
+- idx_workflow_artifacts_repo_branch_path
+- idx_pull_requests_url
 
 ## 旧表迁移
 

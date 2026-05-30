@@ -181,6 +181,13 @@ type TaskDetails = {
   observability: Observability;
 };
 
+type SdlcView = {
+  currentPhase: ({ phase?: string; status?: string } & Record<string, unknown>) | null;
+  artifacts: Array<Record<string, unknown>>;
+  pullRequest: ({ status?: string } & Record<string, unknown>) | null;
+  revisions: Array<Record<string, unknown>>;
+};
+
 type EventItem = {
   id: string;
   eventType: string;
@@ -206,6 +213,15 @@ type EventCategory =
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000/api";
 
+function defaultSdlcView(): SdlcView {
+  return {
+    currentPhase: null,
+    artifacts: [],
+    pullRequest: null,
+    revisions: []
+  };
+}
+
 export default function App() {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [opsSnapshot, setOpsSnapshot] = useState<OpsSnapshot | null>(null);
@@ -217,6 +233,7 @@ export default function App() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
   const [taskDetails, setTaskDetails] = useState<Record<string, TaskDetails>>({});
+  const [sdlcViews, setSdlcViews] = useState<Record<string, SdlcView>>({});
   const [recentEvents, setRecentEvents] = useState<EventItem[]>([]);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -330,6 +347,7 @@ export default function App() {
 
   const selectedTask = filteredTasks.find((task) => task.id === selectedTaskId) ?? tasks.find((task) => task.id === selectedTaskId) ?? null;
   const selectedDetails = selectedTaskId ? taskDetails[selectedTaskId] : null;
+  const selectedSdlcView = selectedTaskId ? sdlcViews[selectedTaskId] : null;
   const selectedEvents = selectedTask
     ? recentEvents.filter((event) => event.taskId === selectedTask.id || event.traceId === selectedTask.traceId)
     : recentEvents;
@@ -339,6 +357,12 @@ export default function App() {
   const filteredSelectedEvents = selectedEvents.filter((event) => matchesEventCategory(event.eventType, eventCategoryFilter));
   const filteredSelectedLogs = selectedExecutionLogs.filter((log) => matchesEventCategory(log.eventType, eventCategoryFilter));
   const selectedExecutionSummary = selectedDetails ? summarizeExecutionState(selectedTask, selectedDetails, selectedEvents) : null;
+  const sdlcSections = [
+    { title: "Design Review", metric: selectedSdlcView?.currentPhase?.phase === "WaitingDesignApproval" ? "Waiting" : "Ready" },
+    { title: "Goal Execution", metric: selectedSdlcView?.currentPhase?.phase ?? "Not started" },
+    { title: "PR Review", metric: selectedSdlcView?.pullRequest?.status ?? "No PR" },
+    { title: "Release Review", metric: selectedSdlcView?.currentPhase?.phase === "WaitingReleaseApproval" ? "Waiting" : "Not ready" }
+  ];
   const selectedPlugin = plugins.find((plugin) => plugin.id === selectedPluginId) ?? null;
   const selectedPluginConfig = selectedPlugin
     ? pluginConfigs.find((config) => config.pluginId === selectedPlugin.id) ?? null
@@ -396,10 +420,26 @@ export default function App() {
         }
       }));
       setDetailError(null);
+      void refreshTaskSdlcView(taskId);
     } catch (detailError) {
       setDetailError(detailError instanceof Error ? detailError.message : String(detailError));
     } finally {
       setLoadingDetails(false);
+    }
+  }
+
+  async function refreshTaskSdlcView(taskId: string): Promise<void> {
+    try {
+      const sdlcView = await fetchJson<SdlcView>(`/tasks/${taskId}/sdlc`);
+      setSdlcViews((current) => ({
+        ...current,
+        [taskId]: sdlcView
+      }));
+    } catch {
+      setSdlcViews((current) => ({
+        ...current,
+        [taskId]: defaultSdlcView()
+      }));
     }
   }
 
@@ -718,6 +758,16 @@ export default function App() {
                   Cancel
                 </button>
               </div>
+
+              <section className="summary-strip" aria-label="SDLC review board">
+                {sdlcSections.map((section) => (
+                  <article className="summary-card neutral" key={section.title}>
+                    <p className="eyebrow compact">{section.title}</p>
+                    <p className="summary-title">{section.metric}</p>
+                    <p className="meta">SDLC</p>
+                  </article>
+                ))}
+              </section>
 
               <div className="detail-grid">
                 <article className="detail-card">

@@ -4,6 +4,17 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+
+jest.mock("./database", () => ({
+  createDatabase: () => ({
+    pool: {
+      query: async () => ({ rows: [], rowCount: 0 }),
+      end: async () => undefined
+    },
+    databasePath: ":memory:"
+  })
+}));
+
 import { buildServerWithState, seedAgents } from "./server";
 import { CONFIG_DEFAULTS, ServerConfig } from "./config";
 import { createBuiltinPlugins } from "./plugins";
@@ -16,9 +27,12 @@ import {
   ExecutionRecord,
   ObservabilityEvent,
   PluginConfig,
+  PRRevisionRecord,
   RepairGoal,
   TaskTransition,
-  TitingTask
+  TitingTask,
+  WorkflowPhase,
+  WorkflowPhaseRecord
 } from "@titing/plugin-api";
 
 const execFileAsync = promisify(execFile);
@@ -171,6 +185,93 @@ describe("titing server handlers", () => {
         transitions: [expect.objectContaining({ taskId: "task-1", to: "queued" })]
       }));
       expect(state.calls.getTraceView).toEqual(["trace-shared"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("records PR review feedback as a bounded PR revision", async () => {
+    const state = createState();
+    const server = await buildServerWithState(state, { startScheduler: false });
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/api/tasks/task-1/pr-revisions",
+        payload: {
+          pullRequestId: "pr-1",
+          feedback: ["Add empty-order coverage"],
+          requiredChanges: [{ type: "test", instruction: "Add empty-order coverage" }]
+        }
+      });
+
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toMatchObject({
+        taskId: "task-1",
+        pullRequestId: "pr-1",
+        status: "pending",
+        constraints: [
+          "Do not modify original goal.yaml",
+          "Do not expand task scope",
+          "Do not open a new PR",
+          "Only address reviewer feedback"
+        ]
+      });
+      expect(state.calls.sdlc.startPrRevision).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("returns 400 for an invalid design-approval decision", async () => {
+    const state = createState();
+    const server = await buildServerWithState(state, { startScheduler: false });
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/api/tasks/task-1/design-approval",
+        payload: { decision: "maybe", reason: "not a valid review decision" }
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(state.calls.sdlc.rejectTask).toBe(0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("returns 400 for an invalid release-review decision", async () => {
+    const state = createState();
+    const server = await buildServerWithState(state, { startScheduler: false });
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/api/tasks/task-1/release-review",
+        payload: { decision: "later", reason: "not a valid release decision" }
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(state.calls.sdlc.rejectRelease).toBe(0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("returns 400 for an invalid pr-revisions body", async () => {
+    const state = createState();
+    const server = await buildServerWithState(state, { startScheduler: false });
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/api/tasks/task-1/pr-revisions",
+        payload: {
+          pullRequestId: "",
+          feedback: ["ok", 1],
+          requiredChanges: [{ type: "unknown", instruction: "" }]
+        }
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(state.calls.sdlc.startPrRevision).toHaveLength(0);
     } finally {
       await server.close();
     }
@@ -437,7 +538,12 @@ function createState(overrides: Partial<RouteServiceMocks> = {}) {
     getTraceView: [] as string[],
     runTaskSyncNow: 0,
     runSchedulerDispatchNow: 0,
-    ingestTaskFromIntegration: [] as TitingTask[]
+    ingestTaskFromIntegration: [] as TitingTask[],
+    sdlc: {
+      rejectTask: 0,
+      rejectRelease: 0,
+      startPrRevision: [] as Array<{ taskId: string; pullRequestId: string }>
+    }
   };
   const task = createTask();
   const traceView = {
@@ -513,6 +619,44 @@ function createState(overrides: Partial<RouteServiceMocks> = {}) {
       calls.ingestTaskFromIntegration.push(task);
       return task;
     },
+    sdlc: {
+      approveDesignGoal: async () => createWorkflowPhase("GoalExecution"),
+      requestDesignRevision: async () => createWorkflowPhase("DesignRevision"),
+      rejectTask: async () => {
+        calls.sdlc.rejectTask += 1;
+        return createWorkflowPhase("Rejected");
+      },
+      recordGoalReport: async () => createWorkflowPhase("CreatePullRequest"),
+      startPrRevision: async (
+        taskId: string,
+        input: {
+          pullRequestId: string;
+          feedback?: string[];
+          requiredChanges?: PRRevisionRecord["requiredChanges"];
+          constraints?: string[];
+        }
+      ) => {
+        calls.sdlc.startPrRevision.push({ taskId, pullRequestId: input.pullRequestId });
+        return createPrRevision(taskId, input.pullRequestId, {
+          feedback: input.feedback,
+          requiredChanges: input.requiredChanges,
+          constraints: input.constraints
+        });
+      },
+      rejectPullRequest: async () => createWorkflowPhase("Rejected"),
+      approveRelease: async () => createWorkflowPhase("Done"),
+      deferRelease: async () => createWorkflowPhase("ReleaseDeferred"),
+      rejectRelease: async () => {
+        calls.sdlc.rejectRelease += 1;
+        return createWorkflowPhase("Rejected");
+      },
+      getTaskSdlcView: async () => ({
+        currentPhase: createWorkflowPhase("WaitingPRReview"),
+        artifacts: [],
+        pullRequest: null,
+        revisions: []
+      })
+    } as unknown as RouteServiceMocks["sdlc"],
     ...overrides
   };
 
@@ -562,6 +706,7 @@ type RouteServiceMocks = Pick<
   | "runSchedulerTick"
   | "upsertAgent"
   | "ingestTaskFromIntegration"
+  | "sdlc"
 >;
 
 function createConfig(): ServerConfig {
@@ -678,6 +823,45 @@ function createRepairGoal(taskId: string): RepairGoal {
     lastFailureHash: null,
     createdAt: new Date("2026-05-11T00:03:00.000Z"),
     updatedAt: new Date("2026-05-11T00:04:00.000Z")
+  };
+}
+
+function createWorkflowPhase(phase: WorkflowPhase): WorkflowPhaseRecord {
+  const now = new Date("2026-05-11T00:00:00.000Z");
+  return {
+    id: `phase-${phase}`,
+    taskId: "task-1",
+    phase,
+    status: phase === "Done" ? "completed" : phase === "Rejected" ? "rejected" : "active",
+    reason: "api",
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+function createPrRevision(
+  taskId: string,
+  pullRequestId: string,
+  input: Pick<Partial<PRRevisionRecord>, "feedback" | "requiredChanges" | "constraints"> = {}
+): PRRevisionRecord {
+  const now = new Date("2026-05-11T00:00:00.000Z");
+  return {
+    id: "revision-1",
+    taskId,
+    pullRequestId,
+    source: "task_board_comment",
+    status: "pending",
+    feedback: input.feedback ?? [],
+    requiredChanges: input.requiredChanges ?? [],
+    constraints: input.constraints ?? [
+      "Do not modify original goal.yaml",
+      "Do not expand task scope",
+      "Do not open a new PR",
+      "Only address reviewer feedback"
+    ],
+    artifactPath: `docs/titing/${taskId}/pr-revision.yaml`,
+    createdAt: now,
+    updatedAt: now
   };
 }
 

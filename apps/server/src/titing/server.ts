@@ -28,9 +28,13 @@ import {
   PgEvalResultRepository,
   PgExecutionRepository,
   PgPluginConfigRepository,
+  PgPrRevisionRepository,
+  PgPullRequestRepository,
   PgRepairGoalRepository,
   PgTaskRepository,
-  PgTaskTransitionRepository
+  PgTaskTransitionRepository,
+  PgWorkflowArtifactRepository,
+  PgWorkflowPhaseRepository
 } from "./repositories";
 import { createResolvedPlugins } from "./external-plugins";
 
@@ -68,6 +72,7 @@ type RouteServices = Pick<
   | "runSchedulerTick"
   | "upsertAgent"
   | "ingestTaskFromIntegration"
+  | "sdlc"
 >;
 
 type ServerPool = DatabaseClient;
@@ -100,6 +105,10 @@ export async function buildServer(config: ServerConfig = readConfig()) {
   const agents = new PgAgentRepository(database.pool);
   const repairGoals = new PgRepairGoalRepository(database.pool);
   const evalResults = new PgEvalResultRepository(database.pool);
+  const workflowPhases = new PgWorkflowPhaseRepository(database.pool);
+  const workflowArtifacts = new PgWorkflowArtifactRepository(database.pool);
+  const pullRequests = new PgPullRequestRepository(database.pool);
+  const prRevisions = new PgPrRevisionRepository(database.pool);
   const pluginConfigs: PluginConfigRepository = new PgPluginConfigRepository(database.pool);
   const runtime = new PluginRuntime(await createResolvedPlugins(config), await pluginConfigs.list());
   await runtime.init();
@@ -107,7 +116,7 @@ export async function buildServer(config: ServerConfig = readConfig()) {
   const events = new FileLogEventStream(logPlugin);
   const executionLogs = new FileExecutionLogRepository(logPlugin);
 
-  const services = new TitingServices({
+  const serviceDependencies = {
     tasks,
     taskTransitions,
     executions,
@@ -115,6 +124,10 @@ export async function buildServer(config: ServerConfig = readConfig()) {
     agents,
     repairGoals,
     evalResults,
+    workflowPhases,
+    workflowArtifacts,
+    pullRequests,
+    prRevisions,
     pluginConfigs,
     events,
     runtime,
@@ -124,7 +137,8 @@ export async function buildServer(config: ServerConfig = readConfig()) {
     maxRepairIterations: config.goalRecovery.maxRepairIterations,
     enableNeedsHumanLoop: config.goalRecovery.enableNeedsHumanLoop,
     createId: () => randomUUID()
-  });
+  };
+  const services = new TitingServices(serviceDependencies);
 
   await seedAgents(services, config.scheduler.agentCount);
   return buildServerWithState(
@@ -285,6 +299,53 @@ function wireRoutes(fastify: FastifyInstance, state: BootstrapState): void {
     return state.services.getTaskObservability(params.id);
   });
 
+  fastify.get("/api/tasks/:id/sdlc", async (request: FastifyRequest) => {
+    const params = request.params as { id: string };
+    return state.services.sdlc.getTaskSdlcView(params.id);
+  });
+
+  fastify.post("/api/tasks/:id/design-approval", async (request: FastifyRequest, reply: FastifyReply) => {
+    const params = request.params as { id: string };
+    const body = request.body as { decision?: unknown; reason?: unknown } | undefined;
+    if (!isDesignApprovalDecision(body?.decision)) {
+      return reply.status(400).send({ error: "decision must be approved, changes_requested, or rejected" });
+    }
+    const reason = typeof body.reason === "string" ? body.reason : undefined;
+    if (body.decision === "approved") {
+      return state.services.sdlc.approveDesignGoal(params.id, reason);
+    }
+    if (body.decision === "changes_requested") {
+      return state.services.sdlc.requestDesignRevision(params.id, reason);
+    }
+    return state.services.sdlc.rejectTask(params.id, reason);
+  });
+
+  fastify.post("/api/tasks/:id/pr-revisions", async (request: FastifyRequest, reply: FastifyReply) => {
+    const params = request.params as { id: string };
+    const body = request.body;
+    if (!isPrRevisionBody(body)) {
+      return reply.status(400).send({ error: "Invalid PR revision request body" });
+    }
+    const revision = await state.services.sdlc.startPrRevision(params.id, body);
+    return reply.code(201).send(revision);
+  });
+
+  fastify.post("/api/tasks/:id/release-review", async (request: FastifyRequest, reply: FastifyReply) => {
+    const params = request.params as { id: string };
+    const body = request.body as { decision?: unknown; reason?: unknown } | undefined;
+    if (!isReleaseReviewDecision(body?.decision)) {
+      return reply.status(400).send({ error: "decision must be approved, deferred, or rejected" });
+    }
+    const reason = typeof body.reason === "string" ? body.reason : undefined;
+    if (body.decision === "approved") {
+      return state.services.sdlc.approveRelease(params.id, reason);
+    }
+    if (body.decision === "deferred") {
+      return state.services.sdlc.deferRelease(params.id, reason);
+    }
+    return state.services.sdlc.rejectRelease(params.id, reason);
+  });
+
   fastify.get("/api/traces/:traceId", async (request: FastifyRequest) => {
     const params = request.params as { traceId: string };
     return state.services.getTraceView(params.traceId);
@@ -390,6 +451,56 @@ const OPS_WATCH_EVENT_TYPES = [
   "agent.offline",
   "plugin.integration_skipped"
 ] as const;
+
+const DESIGN_APPROVAL_DECISIONS = ["approved", "changes_requested", "rejected"] as const;
+const RELEASE_REVIEW_DECISIONS = ["approved", "deferred", "rejected"] as const;
+const PR_REVISION_CHANGE_TYPES = ["code", "test", "documentation", "constraint"] as const;
+
+type DesignApprovalDecision = typeof DESIGN_APPROVAL_DECISIONS[number];
+type ReleaseReviewDecision = typeof RELEASE_REVIEW_DECISIONS[number];
+type PrRevisionRequiredChange = {
+  type: typeof PR_REVISION_CHANGE_TYPES[number];
+  instruction: string;
+};
+type PrRevisionRequestBody = {
+  pullRequestId: string;
+  feedback: string[];
+  requiredChanges: PrRevisionRequiredChange[];
+};
+
+function isDesignApprovalDecision(value: unknown): value is DesignApprovalDecision {
+  return typeof value === "string" && DESIGN_APPROVAL_DECISIONS.includes(value as DesignApprovalDecision);
+}
+
+function isReleaseReviewDecision(value: unknown): value is ReleaseReviewDecision {
+  return typeof value === "string" && RELEASE_REVIEW_DECISIONS.includes(value as ReleaseReviewDecision);
+}
+
+function isPrRevisionBody(value: unknown): value is PrRevisionRequestBody {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const body = value as Partial<PrRevisionRequestBody>;
+  return isNonEmptyString(body.pullRequestId)
+    && Array.isArray(body.feedback)
+    && body.feedback.every((item) => typeof item === "string")
+    && Array.isArray(body.requiredChanges)
+    && body.requiredChanges.every(isPrRevisionRequiredChange);
+}
+
+function isPrRevisionRequiredChange(value: unknown): value is PrRevisionRequiredChange {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const change = value as Partial<PrRevisionRequiredChange>;
+  return typeof change.type === "string"
+    && PR_REVISION_CHANGE_TYPES.includes(change.type as PrRevisionRequiredChange["type"])
+    && isNonEmptyString(change.instruction);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
 
 /** 运维视角：聚合关注事件类型计数、排行榜与关联任务的摘要列表。 */
 function buildOpsEventSnapshot(tasks: TitingTask[], events: ObservabilityEvent[]) {

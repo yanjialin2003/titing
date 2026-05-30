@@ -16,6 +16,7 @@ import {
 import { ServerConfig } from "./config";
 import { FileExecutionLogRepository } from "./log-adapters";
 import { mapMeegleTask, normalizeRepoUrl } from "./plugins/shared";
+import { parseWorkflowDefinition } from "./plugins/workflow";
 import { TitingTask } from "@titing/plugin-api";
 
 const execFileAsync = promisify(execFile);
@@ -70,6 +71,110 @@ describe("mapMeegleTask", () => {
     }, 0, "cursor");
 
     expect(task.branch).toBe("");
+  });
+});
+
+describe("parseWorkflowDefinition", () => {
+  it("parses approval and artifact metadata from workflow nodes", () => {
+    const nodes = parseWorkflowDefinition(`
+## Agents 默认执行流程
+1. \`GoalDefinition\`
+
+## 节点 Prompt 模板
+### GoalDefinition
+\`\`\`text
+Generate goal.yaml.
+\`\`\`
+
+- \`requiresApproval: true\`
+- \`loopEnabled: false\`
+- \`maxLoops: 1\`
+- \`nodeType: goal_definition\`
+- \`artifactPath: docs/titing/{{taskId}}/goal.yaml\`
+- \`exitWhen: artifact_exists\`
+`);
+
+    expect(nodes).toEqual([
+      expect.objectContaining({
+        name: "GoalDefinition",
+        requiresApproval: true,
+        nodeType: "goal_definition",
+        artifactPath: "docs/titing/{{taskId}}/goal.yaml",
+        exitWhen: "artifact_exists"
+      })
+    ]);
+  });
+
+  it("defaults omitted approval and artifact metadata for legacy workflow nodes", () => {
+    const nodes = parseWorkflowDefinition(`
+## Agents 默认执行流程
+1. \`GoalDefinition\`
+
+## 节点 Prompt 模板
+### GoalDefinition
+\`\`\`text
+Generate goal.yaml.
+\`\`\`
+
+- \`loopEnabled: false\`
+- \`maxLoops: 1\`
+`);
+
+    expect(nodes).toEqual([
+      expect.objectContaining({
+        name: "GoalDefinition",
+        requiresApproval: false,
+        nodeType: "generic",
+        artifactPath: null,
+        exitWhen: "node_completed"
+      })
+    ]);
+  });
+
+  it.each([
+    ["requiresApproval", "- `requiresApproval: yes`"],
+    ["nodeType", "- `nodeType: goal-def`"],
+    ["exitWhen", "- `exitWhen: typo`"]
+  ])("throws a clear error for invalid %s metadata", (field, metadataLine) => {
+    expect(() =>
+      parseWorkflowDefinition(`
+## Agents 默认执行流程
+1. \`GoalDefinition\`
+
+## 节点 Prompt 模板
+### GoalDefinition
+\`\`\`text
+Generate goal.yaml.
+\`\`\`
+
+- \`loopEnabled: false\`
+- \`maxLoops: 1\`
+${metadataLine}
+`)
+    ).toThrow(`Invalid ${field} for GoalDefinition in WORKFLOW_PROMPTS.md`);
+  });
+
+  it.each([
+    ["requiresApproval", "- `requiresApproval: `"],
+    ["nodeType", "- `nodeType: `"],
+    ["exitWhen", "- `exitWhen: `"]
+  ])("throws a clear error for empty %s metadata", (field, metadataLine) => {
+    expect(() =>
+      parseWorkflowDefinition(`
+## Agents 默认执行流程
+1. \`GoalDefinition\`
+
+## 节点 Prompt 模板
+### GoalDefinition
+\`\`\`text
+Generate goal.yaml.
+\`\`\`
+
+- \`loopEnabled: false\`
+- \`maxLoops: 1\`
+${metadataLine}
+`)
+    ).toThrow(`Invalid ${field} for GoalDefinition in WORKFLOW_PROMPTS.md`);
   });
 });
 

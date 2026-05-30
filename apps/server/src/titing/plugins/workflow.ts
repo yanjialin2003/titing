@@ -6,6 +6,19 @@ export type WorkflowNodeDefinition = {
   promptTemplate: string;
   loopEnabled: boolean;
   maxLoops: number;
+  requiresApproval: boolean;
+  nodeType:
+    | "requirement_understanding"
+    | "technical_design"
+    | "goal_definition"
+    | "goal_execution"
+    | "goal_verification"
+    | "create_pull_request"
+    | "pr_revision"
+    | "release_review"
+    | "generic";
+  artifactPath: string | null;
+  exitWhen: "node_completed" | "artifact_exists" | "goal_satisfied" | "manual_approved";
 };
 
 export type WorkflowDefinition = {
@@ -50,7 +63,7 @@ function workflowPromptCandidates(repoPath: string): string[] {
   ];
 }
 
-function parseWorkflowDefinition(content: string): WorkflowNodeDefinition[] {
+export function parseWorkflowDefinition(content: string): WorkflowNodeDefinition[] {
   const orderedNodeNames = resolveOrderedWorkflowNodeNames(content);
   if (orderedNodeNames.length === 0) {
     throw new Error("No workflow nodes found in WORKFLOW_PROMPTS.md default workflow section");
@@ -58,7 +71,8 @@ function parseWorkflowDefinition(content: string): WorkflowNodeDefinition[] {
   return orderedNodeNames.map((nodeName) => ({
     name: nodeName,
     promptTemplate: extractNodePromptTemplate(content, nodeName),
-    ...extractNodeLoopConfig(content, nodeName)
+    ...extractNodeLoopConfig(content, nodeName),
+    ...extractNodeSdlcConfig(content, nodeName)
   }));
 }
 
@@ -118,6 +132,71 @@ function extractNodeLoopConfig(content: string, nodeName: string): Pick<Workflow
     loopEnabled,
     maxLoops: Number.isFinite(parsedMaxLoops) && parsedMaxLoops > 0 ? parsedMaxLoops : 1
   };
+}
+
+function extractNodeSdlcConfig(
+  content: string,
+  nodeName: string
+): Pick<WorkflowNodeDefinition, "requiresApproval" | "nodeType" | "artifactPath" | "exitWhen"> {
+  const section = extractNodeSection(content, nodeName);
+  const requiresApprovalValue = extractNodeMetadataValue(section, "requiresApproval");
+  const nodeTypeValue = extractNodeMetadataValue(section, "nodeType");
+  const artifactPath = extractNodeMetadataValue(section, "artifactPath") ?? null;
+  const exitWhenValue = extractNodeMetadataValue(section, "exitWhen");
+
+  const requiresApproval = parseRequiresApprovalValue(requiresApprovalValue, nodeName);
+  const nodeType = nodeTypeValue ?? "generic";
+  const exitWhen = exitWhenValue ?? "node_completed";
+
+  if (!isWorkflowNodeType(nodeType)) {
+    throw new Error(`Invalid nodeType for ${nodeName} in WORKFLOW_PROMPTS.md`);
+  }
+  if (!isWorkflowExitCondition(exitWhen)) {
+    throw new Error(`Invalid exitWhen for ${nodeName} in WORKFLOW_PROMPTS.md`);
+  }
+
+  return {
+    requiresApproval,
+    nodeType,
+    artifactPath,
+    exitWhen
+  };
+}
+
+function extractNodeMetadataValue(section: string, key: string): string | undefined {
+  const match = section.match(new RegExp(`[-*]\\s+\`?${key}:\\s*([^\`\\n]*)\`?`, "i"));
+  return match ? match[1].trim() : undefined;
+}
+
+function parseRequiresApprovalValue(value: string | undefined, nodeName: string): boolean {
+  if (value === undefined) {
+    return false;
+  }
+  if (value === "true") {
+    return true;
+  }
+  if (value === "false") {
+    return false;
+  }
+  throw new Error(`Invalid requiresApproval for ${nodeName} in WORKFLOW_PROMPTS.md`);
+}
+
+function isWorkflowNodeType(value: string): value is WorkflowNodeDefinition["nodeType"] {
+  return [
+    "requirement_understanding",
+    "technical_design",
+    "goal_definition",
+    "goal_execution",
+    "goal_verification",
+    "create_pull_request",
+    "pr_revision",
+    "release_review",
+    "generic"
+  ].includes(value);
+}
+
+function isWorkflowExitCondition(value: string): value is WorkflowNodeDefinition["exitWhen"] {
+  return ["node_completed", "artifact_exists", "goal_satisfied", "manual_approved"].includes(value);
 }
 
 function extractNodeSection(content: string, nodeName: string): string {

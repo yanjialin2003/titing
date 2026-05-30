@@ -29,8 +29,12 @@ import {
   ExecutionLogRepository,
   ExecutionRepository,
   PluginConfigRepository,
+  PRRevisionRepository,
+  PullRequestRepository,
   RepairGoalRepository,
-  TaskTransitionRepository
+  TaskTransitionRepository,
+  WorkflowArtifactRepository,
+  WorkflowPhaseRepository
 } from "@titing/plugin-api";
 import { PluginRuntime } from "./plugin-runtime";
 
@@ -48,6 +52,10 @@ export type ServiceDependencies = {
   agents: AgentRepository;
   repairGoals: RepairGoalRepository;
   evalResults: EvalResultRepository;
+  workflowPhases: WorkflowPhaseRepository;
+  workflowArtifacts: WorkflowArtifactRepository;
+  pullRequests: PullRequestRepository;
+  prRevisions: PRRevisionRepository;
   pluginConfigs: PluginConfigRepository;
   events: EventSink;
   runtime: PluginRuntime;

@@ -522,6 +522,24 @@ HumanReview 表示一次人工介入会话。
 
 这种设计比直接在 Agent 上挂 `taskId` 更稳健，更适合故障恢复和并发控制。
 
+### 6.6 SDLC 控制平面对象
+
+Goal-Driven SDLC 在 Task 执行状态之外单独建模研发流程控制平面。`TaskStatus` 仍回答“系统是否可调度、可执行、可恢复”，SDLC 对象回答“需求、设计、目标、PR 和发布审核推进到哪一步”。
+
+核心对象：
+
+- `WorkflowPhase`：任务当前所处 SDLC 阶段，例如 `RequirementUnderstanding`、`WaitingDesignApproval`、`GoalExecution`、`WaitingPRReview`、`WaitingReleaseApproval`、`Done`。
+- `WorkflowArtifact`：需求理解、技术设计、goal.yaml、goal report、PR 描述、修订报告、发布复核等落盘产物的索引。
+- `GoalReport`：Goal Verifier 对目标完成度、通过/失败验收项、约束违规和缺口分析的结构化结论。
+- `PullRequestRecord`：PR/MR 的平台、URL、源分支、目标分支、审核状态、目标完成度和风险摘要。
+- `PRRevisionRecord`：PR 反馈驱动的修订记录，包含反馈来源、必要修改、额外约束和修订产物路径。
+
+设计约束：
+
+- SDLC 阶段流转必须由核心状态机校验，插件只能提供证据、产物和外部状态同步。
+- `WorkflowArtifact` 必须明确绑定 `taskId + repo + branch + path`，避免多个任务争用同一产物路径。
+- Goal、PR 和 Release 审核是控制平面动作，不替代既有执行、评测、修复和人工介入模块。
+
 ## 7. 模块详细设计
 
 ## 7.1 Identity & Access Module

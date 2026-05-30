@@ -222,6 +222,108 @@ http://localhost:3000/api
 
 查询当前 repair goal。
 
+## Task SDLC Control Plane
+
+### GET /tasks/:id/sdlc
+
+查询任务的 Goal-Driven SDLC 聚合视图。
+
+示例响应：
+
+```json
+{
+  "currentPhase": {
+    "id": "phase-1",
+    "taskId": "task-1",
+    "phase": "WaitingDesignApproval",
+    "status": "waiting",
+    "reason": "Goal definition completed",
+    "createdAt": "2026-05-11T00:00:00.000Z",
+    "updatedAt": "2026-05-11T00:00:00.000Z"
+  },
+  "artifacts": [],
+  "pullRequest": null,
+  "revisions": []
+}
+```
+
+字段：
+
+- currentPhase：当前 `WorkflowPhaseRecord`，不存在时为 null。
+- artifacts：当前任务登记的 `WorkflowArtifact[]`。
+- pullRequest：当前任务关联的 `PullRequestRecord`，不存在时为 null。
+- revisions：当前 PR 下的 `PRRevisionRecord[]`。
+
+### POST /tasks/:id/design-approval
+
+处理设计和 goal 定义后的人工审核。
+
+请求体：
+
+```json
+{
+  "decision": "approved",
+  "reason": "Design and goal are aligned"
+}
+```
+
+decision 允许值：
+
+- approved：从 `WaitingDesignApproval` 推进到 `GoalExecution`。
+- changes_requested：从 `WaitingDesignApproval` 推进到 `DesignRevision`。
+- rejected：从 `WaitingDesignApproval` 推进到 `Rejected`。
+
+reason 可选；省略时由服务端写入默认原因。
+
+### POST /tasks/:id/pr-revisions
+
+记录 PR 审核反馈并启动修订。
+
+请求体：
+
+```json
+{
+  "pullRequestId": "pr-1",
+  "feedback": ["Please add coverage for the retry path"],
+  "requiredChanges": [
+    {
+      "type": "test",
+      "instruction": "Add a regression test for retry scheduling"
+    }
+  ]
+}
+```
+
+说明：
+
+- pullRequestId 必填，且必须属于该 task。
+- feedback 必填，必须是 string[]。
+- requiredChanges 必填，必须是数组。
+- requiredChanges[].type 必填，允许 `code`、`test`、`documentation`、`constraint`。
+- requiredChanges[].instruction 必填，且必须是非空字符串。
+- 服务端会追加 PR 修订默认约束，并将 workflow phase 推进到 `PRRevision`。
+- 成功响应状态码为 201，响应体为创建的 `PRRevisionRecord`。
+- 请求体不符合以上结构时返回 400，响应体包含 error 字段。
+
+### POST /tasks/:id/release-review
+
+处理发布或合并前最终审核。
+
+请求体：
+
+```json
+{
+  "decision": "approved",
+  "reason": "Goal is complete and PR risk is acceptable"
+}
+```
+
+decision 允许值：
+
+- approved：从 `WaitingReleaseApproval` 推进到 `Done`。
+- deferred：从 `WaitingReleaseApproval` 推进到 `ReleaseDeferred`。
+- rejected：从 `WaitingReleaseApproval` 推进到 `Rejected`。
+
 ### GET /traces/:traceId
 
 按 trace 维度聚合查询。

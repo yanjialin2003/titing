@@ -9,7 +9,11 @@ import {
   AgentLease,
   TaskListQuery,
   TaskTransition,
-  TitingTask
+  TitingTask,
+  PullRequestRecord,
+  PRRevisionRecord,
+  WorkflowArtifact,
+  WorkflowPhaseRecord
 } from "./models";
 
 export interface TaskRepository {
@@ -76,4 +80,25 @@ export interface HumanReviewRepository {
   save(review: HumanReview): Promise<void>;
   getLatestByTask(taskId: string): Promise<HumanReview | null>;
   listByTask(taskId: string): Promise<HumanReview[]>;
+}
+
+export interface WorkflowPhaseRepository {
+  upsert(record: WorkflowPhaseRecord): Promise<void>;
+  findCurrentByTaskId(taskId: string): Promise<WorkflowPhaseRecord | null>;
+  listByTaskId(taskId: string): Promise<WorkflowPhaseRecord[]>;
+}
+
+export interface WorkflowArtifactRepository {
+  upsert(record: WorkflowArtifact): Promise<void>;
+  findByTaskId(taskId: string): Promise<WorkflowArtifact[]>;
+}
+
+export interface PullRequestRepository {
+  upsert(record: PullRequestRecord): Promise<void>;
+  findByTaskId(taskId: string): Promise<PullRequestRecord | null>;
+}
+
+export interface PRRevisionRepository {
+  upsert(record: PRRevisionRecord): Promise<void>;
+  findByPullRequestId(pullRequestId: string): Promise<PRRevisionRecord[]>;
 }

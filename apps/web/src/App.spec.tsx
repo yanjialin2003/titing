@@ -292,7 +292,23 @@ describe("App", () => {
                 message: "Execution failure blocked task",
                 data: { attempt: 3, retryLimit: 2, errorCategory: "timeout", timeoutCategory: "execution_timeout" },
                 createdAt: "2026-05-11T00:05:00.000Z"
-              }]
+            }]
+        });
+      }
+      if (url.endsWith("/tasks/task-1/sdlc")) {
+        return jsonResponse({
+          currentPhase: { phase: "WaitingDesignApproval", status: "waiting" },
+          artifacts: [],
+          pullRequest: null,
+          revisions: []
+        });
+      }
+      if (url.endsWith("/tasks/task-2/sdlc")) {
+        return jsonResponse({
+          currentPhase: { phase: "WaitingDesignApproval", status: "waiting" },
+          artifacts: [],
+          pullRequest: null,
+          revisions: []
         });
       }
       throw new Error(`Unhandled fetch: ${url}`);
@@ -334,6 +350,69 @@ describe("App", () => {
       expect(screen.queryByText("Fix build")).toBeNull();
     });
     expect(screen.getAllByText("Repair tests").length).toBeGreaterThan(0);
+  });
+
+  it("renders SDLC review cards for a task", async () => {
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Fix build/i }));
+
+    expect(await screen.findByText("Design Review")).not.toBeNull();
+    expect(screen.getByText("Goal Execution")).not.toBeNull();
+    expect(screen.getByText("PR Review")).not.toBeNull();
+    expect(screen.getByText("Release Review")).not.toBeNull();
+  });
+
+  it("keeps task details visible when the SDLC view fails to load", async () => {
+    const defaultFetch = fetchMock.getMockImplementation();
+    if (!defaultFetch) {
+      throw new Error("default fetch mock not configured");
+    }
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/tasks/task-1/sdlc")) {
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ error: "sdlc unavailable" })
+        } as Response;
+      }
+      return defaultFetch(input, init);
+    });
+
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Fix build/i }));
+
+    expect(await screen.findByText("timed out")).not.toBeNull();
+    expect(screen.getByText("Design Review")).not.toBeNull();
+    expect(screen.getByText("Not started")).not.toBeNull();
+    expect(screen.getByText("No PR")).not.toBeNull();
+    expect(screen.getByText("Not ready")).not.toBeNull();
+    expect(screen.queryByText("Request failed: 503")).toBeNull();
+  });
+
+  it("clears task detail loading when the SDLC view request stays pending", async () => {
+    const defaultFetch = fetchMock.getMockImplementation();
+    if (!defaultFetch) {
+      throw new Error("default fetch mock not configured");
+    }
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/tasks/task-1/sdlc")) {
+        return new Promise<Response>(() => {});
+      }
+      return defaultFetch(input, init);
+    });
+
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Fix build/i }));
+
+    expect(await screen.findByText("timed out")).not.toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByText("Loading task detail…")).toBeNull();
+    });
   });
 
   it("shows plugin health, config, and readiness details", async () => {

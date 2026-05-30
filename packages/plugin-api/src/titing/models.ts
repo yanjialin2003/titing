@@ -234,3 +234,140 @@ export type TaskListQuery = {
   status?: TaskStatus;
   executor?: string;
 };
+
+export type WorkflowPhase =
+  | "RequirementUnderstanding"
+  | "TechnicalDesign"
+  | "GoalDefinition"
+  | "WaitingDesignApproval"
+  | "DesignRevision"
+  | "GoalExecution"
+  | "GoalVerification"
+  | "CreatePullRequest"
+  | "WaitingPRReview"
+  | "PRRevision"
+  | "GoalVerificationAfterRevision"
+  | "UpdatePullRequest"
+  | "WaitingReleaseApproval"
+  | "ReleaseDeferred"
+  | "Rejected"
+  | "Done";
+
+export type WorkflowPhaseStatus = "active" | "waiting" | "completed" | "deferred" | "rejected";
+
+export type WorkflowArtifactType =
+  | "design"
+  | "goal"
+  | "goal_report"
+  | "risk_report"
+  | "pr_description"
+  | "revision"
+  | "revision_report"
+  | "release_note"
+  | "code";
+
+export type WorkflowPhaseRecord = {
+  id: string;
+  taskId: string;
+  phase: WorkflowPhase;
+  status: WorkflowPhaseStatus;
+  reason: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type WorkflowArtifact = {
+  id: string;
+  taskId: string;
+  repo: string;
+  branch: string;
+  type: WorkflowArtifactType;
+  path: string;
+  schemaVersion: number;
+  metadata: Record<string, unknown>;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type GoalCriterion = {
+  id: string;
+  description: string;
+  verification: "unit_test" | "integration_test" | "contract_check" | "manual_review" | "quality_check";
+};
+
+export type GoalDefinition = {
+  id: string;
+  taskId: string;
+  title: string;
+  objective: string;
+  acceptanceCriteria: GoalCriterion[];
+  constraints: string[];
+  nonGoals: string[];
+  deliverables: WorkflowArtifactType[];
+  successDefinition: string[];
+  artifactPath: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type GoalReport = {
+  id: string;
+  taskId: string;
+  goalId: string;
+  completion: number;
+  passed: string[];
+  failed: string[];
+  constraintViolations: string[];
+  deliverables: Record<string, "present" | "missing">;
+  gapAnalysis: { reason: string; nextActions: string[] } | null;
+  createdAt: Date;
+};
+
+export type RiskReport = {
+  id: string;
+  taskId: string;
+  high: string[];
+  medium: string[];
+  low: string[];
+  artifactPath: string;
+  createdAt: Date;
+};
+
+export type PullRequestRecord = {
+  id: string;
+  taskId: string;
+  provider: "github" | "gitlab" | "custom";
+  url: string;
+  sourceBranch: string;
+  targetBranch: string;
+  status: "draft" | "waiting_review" | "changes_requested" | "approved" | "rejected" | "merged" | "closed";
+  goalCompletion: number;
+  riskSummary: { high: number; medium: number; low: number };
+  lastSyncedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type PRRevisionRecord = {
+  id: string;
+  taskId: string;
+  pullRequestId: string;
+  source: "reviewer_comment" | "review_decision" | "task_board_comment";
+  status: "pending" | "running" | "completed" | "failed";
+  feedback: string[];
+  requiredChanges: Array<{ type: "code" | "test" | "documentation" | "constraint"; instruction: string }>;
+  constraints: string[];
+  artifactPath: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type ReleaseReviewRecord = {
+  id: string;
+  taskId: string;
+  pullRequestId: string;
+  decision: "pending" | "approved" | "deferred" | "rejected";
+  reason: string;
+  createdAt: Date;
+  updatedAt: Date;
+};

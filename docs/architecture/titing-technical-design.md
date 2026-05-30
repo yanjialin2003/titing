@@ -75,6 +75,31 @@ Exceptional states:
 
 Transitions are only legal through the state machine. Every transition emits a structured event and execution log entry with from, to, reason, operator, and traceId.
 
+## Goal-Driven SDLC State Machine
+
+The SDLC control plane is separate from `TaskStatus`. `WorkflowPhase` records the product-engineering workflow stage while the task lifecycle continues to govern scheduling and execution.
+
+Legal `WorkflowPhase` transitions:
+
+| From | To |
+| --- | --- |
+| RequirementUnderstanding | TechnicalDesign |
+| TechnicalDesign | GoalDefinition |
+| GoalDefinition | WaitingDesignApproval |
+| WaitingDesignApproval | DesignRevision, GoalExecution, Rejected |
+| DesignRevision | TechnicalDesign |
+| GoalExecution | GoalVerification |
+| GoalVerification | GoalExecution, CreatePullRequest |
+| CreatePullRequest | WaitingPRReview |
+| WaitingPRReview | PRRevision, WaitingReleaseApproval, Rejected |
+| PRRevision | GoalVerificationAfterRevision |
+| GoalVerificationAfterRevision | PRRevision, UpdatePullRequest |
+| UpdatePullRequest | WaitingPRReview |
+| WaitingReleaseApproval | ReleaseDeferred, Rejected, Done |
+| ReleaseDeferred | WaitingReleaseApproval, Rejected |
+| Rejected | none |
+| Done | none |
+
 ## Plugin Categories
 
 ### TaskIntegrationPlugin
@@ -259,6 +284,10 @@ Failure semantics:
 - GET /api/tasks/:id/executions
 - GET /api/tasks/:id/eval-results
 - GET /api/tasks/:id/repair-goal
+- GET /api/tasks/:id/sdlc
+- POST /api/tasks/:id/design-approval
+- POST /api/tasks/:id/pr-revisions
+- POST /api/tasks/:id/release-review
 - GET /api/agents
 - GET /api/plugins
 - GET /api/dashboard

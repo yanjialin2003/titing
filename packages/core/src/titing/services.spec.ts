@@ -15,6 +15,8 @@ import {
   ObservabilityGovernancePlugin,
   PluginConfigRepository,
   PreparedWorkspace,
+  PRRevisionRecord,
+  PullRequestRecord,
   QualityPlugin,
   RepairGoal,
   RepairGoalRepository,
@@ -23,12 +25,123 @@ import {
   TaskStatus,
   TaskTransition,
   TaskTransitionRepository,
-  TitingTask
+  TitingTask,
+  WorkflowArtifact,
+  WorkflowPhaseRecord
 } from "@titing/plugin-api";
+import { buildGoalReport } from "./goal-verifier";
 import { PluginRuntime } from "./plugin-runtime";
 import { TitingServices } from "./services";
+import { assertValidWorkflowPhaseTransition } from "./sdlc-state-machine";
 
 describe("TitingServices", () => {
+  it("allows the bounded PR revision loop", () => {
+    expect(() => assertValidWorkflowPhaseTransition("WaitingPRReview", "PRRevision")).not.toThrow();
+    expect(() => assertValidWorkflowPhaseTransition("PRRevision", "GoalVerificationAfterRevision")).not.toThrow();
+    expect(() => assertValidWorkflowPhaseTransition("GoalVerificationAfterRevision", "UpdatePullRequest")).not.toThrow();
+    expect(() => assertValidWorkflowPhaseTransition("UpdatePullRequest", "WaitingPRReview")).not.toThrow();
+    expect(() => assertValidWorkflowPhaseTransition("PRRevision", "GoalDefinition")).toThrow("Illegal workflow phase transition");
+  });
+
+  it("builds goal reports from criteria, constraints, and deliverables", () => {
+    const report = buildGoalReport({
+      id: "report-1",
+      now: new Date("2026-05-30T00:00:00.000Z"),
+      goal: {
+        id: "goal-1",
+        taskId: "task-1",
+        title: "Fix order query",
+        objective: "Orders can be queried reliably",
+        acceptanceCriteria: [
+          { id: "ac-1", description: "Returns order", verification: "unit_test" },
+          { id: "ac-2", description: "Keeps contract", verification: "contract_check" }
+        ],
+        constraints: ["Do not modify public API"],
+        nonGoals: ["Do not optimize performance"],
+        deliverables: ["code", "goal_report"],
+        successDefinition: [],
+        artifactPath: "docs/titing/task-1/goal.yaml",
+        createdAt: new Date("2026-05-30T00:00:00.000Z"),
+        updatedAt: new Date("2026-05-30T00:00:00.000Z")
+      },
+      artifacts: [{ id: "artifact-code", taskId: "task-1", repo: "repo-a", branch: "feature/task-1", type: "code", path: "src/order/query.ts", schemaVersion: 1, metadata: {}, createdAt: new Date("2026-05-30T00:00:00.000Z"), updatedAt: new Date("2026-05-30T00:00:00.000Z") }],
+      passedCriteria: ["ac-1"],
+      constraintViolations: []
+    });
+
+    expect(report.completion).toBe(60);
+    expect(report.failed).toEqual(["ac-2"]);
+    expect(report.deliverables).toEqual({ code: "present", goal_report: "missing" });
+    expect(report.gapAnalysis?.nextActions).toContain("Satisfy acceptance criterion ac-2");
+    expect(report.gapAnalysis?.nextActions).toContain("Generate deliverable goal_report");
+  });
+
+  it("clamps goal report completion to zero when constraint violations exceed tracked checks", () => {
+    const report = buildGoalReport({
+      id: "report-1",
+      now: new Date("2026-05-30T00:00:00.000Z"),
+      goal: {
+        id: "goal-1",
+        taskId: "task-1",
+        title: "Keep scope tight",
+        objective: "Avoid unsafe expansion",
+        acceptanceCriteria: [],
+        constraints: ["Do not expand scope"],
+        nonGoals: [],
+        deliverables: [],
+        successDefinition: [],
+        artifactPath: "docs/titing/task-1/goal.yaml",
+        createdAt: new Date("2026-05-30T00:00:00.000Z"),
+        updatedAt: new Date("2026-05-30T00:00:00.000Z")
+      },
+      artifacts: [],
+      passedCriteria: [],
+      constraintViolations: ["Expanded scope", "Opened unrelated refactor"]
+    });
+
+    expect(report.completion).toBe(0);
+  });
+
+  it("starts PR revisions from the planned Task 5 API body", async () => {
+    const harness = createHarness({
+      tasks: [],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({ taskId: "task-1", phase: "WaitingPRReview" })],
+      pullRequests: [createPullRequest({ id: "pr-1", taskId: "task-1" })]
+    });
+
+    const revision = await harness.services.sdlc.startPrRevision("task-1", {
+      pullRequestId: "pr-1",
+      feedback: ["Add empty-order coverage"],
+      requiredChanges: [{ type: "test", instruction: "Add empty-order coverage" }]
+    });
+
+    expect(revision.status).toBe("pending");
+    expect(revision.source).toBe("task_board_comment");
+    expect(revision.pullRequestId).toBe("pr-1");
+    expect(revision.constraints).toEqual(expect.arrayContaining([
+      "Do not modify original goal.yaml",
+      "Do not expand task scope",
+      "Do not open a new PR",
+      "Only address reviewer feedback"
+    ]));
+  });
+
+  it("rejects PR revisions when the requested pull request does not match the task", async () => {
+    const harness = createHarness({
+      tasks: [],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({ taskId: "task-1", phase: "WaitingPRReview" })],
+      pullRequests: [createPullRequest({ id: "pr-1", taskId: "task-1" })]
+    });
+
+    await expect(harness.services.sdlc.startPrRevision("task-1", {
+      pullRequestId: "pr-2",
+      feedback: ["Wrong PR"],
+      requiredChanges: []
+    })).rejects.toThrow("Pull request pr-2 for task task-1 not found");
+  });
+
   it("generates a feature branch for manual tasks when branch is omitted", async () => {
     const harness = createHarness({
       tasks: [],
@@ -1298,6 +1411,8 @@ function createHarness(input: {
   humanReplies?: HumanReply[];
   enableNeedsHumanLoop?: boolean;
   governancePlugin?: ObservabilityGovernancePlugin;
+  workflowPhases?: WorkflowPhaseRecord[];
+  pullRequests?: PullRequestRecord[];
 }) {
   let now = new Date("2026-05-11T00:00:00.000Z");
   const tasks = new Map(input.tasks.map((task) => [task.id, cloneExistingTask(task)]));
@@ -1306,6 +1421,10 @@ function createHarness(input: {
   const executions = new Map<string, ExecutionRecord>();
   const evalResults: EvalResult[] = [];
   const repairGoals = new Map<string, RepairGoal>();
+  const workflowPhases = new Map((input.workflowPhases ?? []).map((record) => [record.id, record]));
+  const workflowArtifacts = new Map<string, WorkflowArtifact>();
+  const pullRequests = new Map((input.pullRequests ?? []).map((record) => [record.id, record]));
+  const prRevisions = new Map<string, PRRevisionRecord>();
   const pluginConfigs = new Map<string, import("@titing/plugin-api").PluginConfig>();
   const events: Array<{
     id: string;
@@ -1357,6 +1476,37 @@ function createHarness(input: {
         evalResults.push(result);
       },
       listByTask: async (taskId) => evalResults.filter((item) => item.taskId === taskId)
+    },
+    workflowPhases: {
+      upsert: async (record) => {
+        workflowPhases.set(record.id, record);
+      },
+      findCurrentByTaskId: async (taskId) => [...workflowPhases.values()]
+        .filter((item) => item.taskId === taskId)
+        .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())[0] ?? null,
+      listByTaskId: async (taskId) => [...workflowPhases.values()]
+        .filter((item) => item.taskId === taskId)
+        .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime())
+    },
+    workflowArtifacts: {
+      upsert: async (record) => {
+        workflowArtifacts.set(record.id, record);
+      },
+      findByTaskId: async (taskId) => [...workflowArtifacts.values()].filter((item) => item.taskId === taskId)
+    },
+    pullRequests: {
+      upsert: async (record) => {
+        pullRequests.set(record.id, record);
+      },
+      findByTaskId: async (taskId) => [...pullRequests.values()].find((item) => item.taskId === taskId) ?? null
+    },
+    prRevisions: {
+      upsert: async (record) => {
+        prRevisions.set(record.id, record);
+      },
+      findByPullRequestId: async (pullRequestId) => [...prRevisions.values()]
+        .filter((item) => item.pullRequestId === pullRequestId)
+        .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime())
     },
     pluginConfigs: {
       list: async () => [...pluginConfigs.values()],
@@ -1694,6 +1844,37 @@ function createExecutionResult(input: Partial<ExecutionResult> = {}): ExecutionR
     errorCategory: input.errorCategory ?? "none",
     timeoutCategory: input.timeoutCategory ?? "none",
     metadata: input.metadata ?? {}
+  };
+}
+
+function createWorkflowPhase(input: Partial<WorkflowPhaseRecord> & { taskId: string; phase: WorkflowPhaseRecord["phase"] }): WorkflowPhaseRecord {
+  const now = new Date("2026-05-11T00:00:00.000Z");
+  return {
+    id: input.id ?? `phase-${input.taskId}-${input.phase}`,
+    taskId: input.taskId,
+    phase: input.phase,
+    status: input.status ?? "active",
+    reason: input.reason ?? "seeded phase",
+    createdAt: input.createdAt ?? now,
+    updatedAt: input.updatedAt ?? now
+  };
+}
+
+function createPullRequest(input: Partial<PullRequestRecord> & { id: string; taskId: string }): PullRequestRecord {
+  const now = new Date("2026-05-11T00:00:00.000Z");
+  return {
+    id: input.id,
+    taskId: input.taskId,
+    provider: input.provider ?? "github",
+    url: input.url ?? `https://example.com/${input.id}`,
+    sourceBranch: input.sourceBranch ?? "feature/task-1",
+    targetBranch: input.targetBranch ?? "main",
+    status: input.status ?? "waiting_review",
+    goalCompletion: input.goalCompletion ?? 100,
+    riskSummary: input.riskSummary ?? { high: 0, medium: 0, low: 0 },
+    lastSyncedAt: input.lastSyncedAt ?? null,
+    createdAt: input.createdAt ?? now,
+    updatedAt: input.updatedAt ?? now
   };
 }
 
