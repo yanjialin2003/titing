@@ -125,7 +125,7 @@ export const CONFIG_DEFAULTS = {
       mode: "polling" as const,
       sourceMode: null as "latest_sprint" | null,
       cliBin: "meegle",
-      authHost: null,
+      authHost: "project.feishu.cn",
       authProfile: null,
       projectKey: null,
       projectScopeName: null,

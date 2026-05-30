@@ -27,6 +27,7 @@ describe("readConfig", () => {
       TITING_PLUGIN_OBSERVABILITY_GOVERNANCE_PACKAGE: "@demo/governance-plugin",
       TITING_PLUGIN_LOG_PACKAGE: "@demo/log-plugin",
       TITING_PLUGIN_MEEGLE_MODE: "polling",
+      TITING_PLUGIN_MEEGLE_AUTH_HOST: "tenant.example.com",
       TITING_PLUGIN_MEEGLE_TASKS_FILE: "./tasks.json",
       TITING_PLUGIN_MEEGLE_RESULTS_FILE: "./results.json",
       TITING_GOVERNANCE_ALLOW_COMMAND_PREFIXES: "codex,agent",
@@ -86,7 +87,8 @@ describe("readConfig", () => {
           resultsFile: "./results.json",
           webhookSecret: null,
           sourceMode: null,
-          cliBin: "meegle"
+          cliBin: "meegle",
+          authHost: "tenant.example.com"
         })
       }),
       governance: expect.objectContaining({
@@ -161,5 +163,6 @@ describe("readConfig", () => {
     expect(config.goalRecovery.maxRepairIterations).toBe(CONFIG_DEFAULTS.goalRecovery.maxRepairIterations);
     expect(config.goalRecovery.enableNeedsHumanLoop).toBe(CONFIG_DEFAULTS.goalRecovery.enableNeedsHumanLoop);
     expect(config.governance.maxDiffLines).toBe(CONFIG_DEFAULTS.governance.maxDiffLines);
+    expect(config.plugins.meegle.authHost).toBe("project.feishu.cn");
   });
 });

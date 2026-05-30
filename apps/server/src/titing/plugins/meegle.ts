@@ -1,7 +1,9 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { HumanReply, NeedsHumanPayload, PluginHealth, TaskIntegrationPlugin, TitingTask } from "@titing/plugin-api";
+import { resolve } from "node:path";
+import { HumanReply, NeedsHumanPayload, PluginHealth, PluginToolRequirement, TaskIntegrationPlugin, TitingTask } from "@titing/plugin-api";
 import { ServerConfig } from "../config";
 import { HttpPluginContext, HttpRoutePlugin } from "../http-plugin";
 import {
@@ -80,6 +82,29 @@ export class MeegleTaskIntegrationPlugin implements TaskIntegrationPlugin, HttpR
       return this.checkCliReadiness();
     }
     return { healthy: true, message: `Meegle file integration ready: ${this.config.plugins.meegle.tasksFile}` };
+  }
+
+  tools(): PluginToolRequirement[] {
+    if (this.config.plugins.meegle.mode !== "polling" || this.config.plugins.meegle.tasksFile) {
+      return [];
+    }
+    const bin = this.meegleBin();
+    return [
+      {
+        id: "meegle-cli",
+        displayName: "Meegle CLI",
+        required: true,
+        detectCommand: { command: [bin, "version"] },
+        verifyCommand: { command: [bin, "version"] },
+        agentInstallInstructions: [
+          "Install a project-local Meegle CLI executable for this repository.",
+          "Place the executable at ./bin/meegle inside this tool workspace, or provide a compatible wrapper there.",
+          "Do not install system-level or user-level packages.",
+          "After installation, run the verification command from this workspace and leave any generated files inside this directory."
+        ].join(" "),
+        expectedBinaries: ["meegle"]
+      }
+    ];
   }
 
   /**
@@ -369,7 +394,12 @@ export class MeegleTaskIntegrationPlugin implements TaskIntegrationPlugin, HttpR
   }
 
   private meegleBin(): string {
-    return this.config.plugins.meegle.cliBin ?? "meegle";
+    const configured = this.config.plugins.meegle.cliBin ?? "meegle";
+    if (configured !== "meegle") {
+      return configured;
+    }
+    const projectLocal = resolve(".titing/tools/meegle/meegle-cli/bin/meegle");
+    return existsSync(projectLocal) ? projectLocal : configured;
   }
 
   private defaultExecutor(): string {

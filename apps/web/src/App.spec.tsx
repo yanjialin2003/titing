@@ -145,6 +145,34 @@ describe("App", () => {
           }
         ]);
       }
+      if (url.endsWith("/plugin-tools")) {
+        return jsonResponse([
+          {
+            pluginId: "meegle",
+            pluginKind: "task-integration",
+            toolId: "meegle-cli",
+            displayName: "Meegle CLI",
+            required: true,
+            status: "missing",
+            message: "Failed to verify Meegle CLI: Failed to launch meegle",
+            expectedBinaries: ["meegle"]
+          }
+        ]);
+      }
+      if (url.endsWith("/plugins/meegle/tools/meegle-cli/install")) {
+        return jsonResponse({
+          pluginId: "meegle",
+          pluginKind: "task-integration",
+          toolId: "meegle-cli",
+          displayName: "Meegle CLI",
+          required: true,
+          status: "ready",
+          message: "meegle version 1.0.0",
+          expectedBinaries: ["meegle"],
+          installExitCode: 0,
+          installSummary: "installed"
+        });
+      }
       if (url.endsWith("/readiness")) {
         return jsonResponse({
           ok: false,
@@ -352,6 +380,18 @@ describe("App", () => {
     expect(screen.getAllByText("Repair tests").length).toBeGreaterThan(0);
   });
 
+  it("defaults to the Tasks tab with ops content hidden", async () => {
+    render(<App />);
+
+    await screen.findByText("Fix build");
+
+    expect(screen.getByRole("tab", { name: "Tasks" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Ops" }).getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByText("repo-a#main · codex")).not.toBeNull();
+    expect(screen.queryByText("Global Event / Ops")).toBeNull();
+    expect(screen.queryByText("Plugin Detail")).toBeNull();
+  });
+
   it("renders SDLC review cards for a task", async () => {
     render(<App />);
 
@@ -418,16 +458,77 @@ describe("App", () => {
   it("shows plugin health, config, and readiness details", async () => {
     render(<App />);
 
+    fireEvent.click(await screen.findByRole("tab", { name: "Ops" }));
+
     await screen.findByText("credentials missing");
     expect(screen.getAllByText("meegle").length).toBeGreaterThan(0);
     expect(screen.getByText(/enabled true · priority 30/i)).not.toBeNull();
     expect(screen.getByRole("button", { name: /disable plugin/i })).not.toBeNull();
     expect(screen.getByText(/One or more required plugin kinds are unhealthy/i)).not.toBeNull();
     expect(screen.getByText(/"mode": "poll"/i)).not.toBeNull();
+    expect(screen.getByText("Plugin Tools")).not.toBeNull();
+    expect(screen.getByText("Meegle CLI")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /install with agent/i })).not.toBeNull();
+  });
+
+  it("installs missing plugin tools from the ops panel", async () => {
+    const defaultFetch = fetchMock.getMockImplementation();
+    if (!defaultFetch) {
+      throw new Error("default fetch mock not configured");
+    }
+    let installed = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/plugin-tools")) {
+        return jsonResponse([
+          {
+            pluginId: "meegle",
+            pluginKind: "task-integration",
+            toolId: "meegle-cli",
+            displayName: "Meegle CLI",
+            required: true,
+            status: installed ? "ready" : "missing",
+            message: installed ? "meegle version 1.0.0" : "Failed to verify Meegle CLI: Failed to launch meegle",
+            expectedBinaries: ["meegle"]
+          }
+        ]);
+      }
+      if (url.endsWith("/plugins/meegle/tools/meegle-cli/install")) {
+        installed = true;
+        return jsonResponse({
+          pluginId: "meegle",
+          pluginKind: "task-integration",
+          toolId: "meegle-cli",
+          displayName: "Meegle CLI",
+          required: true,
+          status: "ready",
+          message: "meegle version 1.0.0",
+          expectedBinaries: ["meegle"],
+          installExitCode: 0,
+          installSummary: "installed"
+        });
+      }
+      return defaultFetch(input, init);
+    });
+
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Ops" }));
+    fireEvent.click(await screen.findByRole("button", { name: /install with agent/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/plugins/meegle/tools/meegle-cli/install"),
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+    expect(await screen.findByText("meegle version 1.0.0")).not.toBeNull();
   });
 
   it("posts plugin config updates when disabling a safe plugin", async () => {
     render(<App />);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Ops" }));
 
     await screen.findByText("credentials missing");
     fireEvent.click(screen.getByRole("button", { name: /disable plugin/i }));
@@ -502,6 +603,9 @@ describe("App", () => {
         }
         return jsonResponse([]);
       }
+      if (url.endsWith("/plugin-tools")) {
+        return jsonResponse([]);
+      }
       if (url.endsWith("/readiness")) {
         return jsonResponse({
           ok: true,
@@ -519,6 +623,8 @@ describe("App", () => {
     });
 
     render(<App />);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Ops" }));
 
     await screen.findByText("Script-based quality gate enabled");
     expect(screen.getByRole("button", { name: /disable plugin/i })).not.toBeNull();
@@ -567,6 +673,9 @@ describe("App", () => {
       if (url.endsWith("/plugin-configs")) {
         return jsonResponse([]);
       }
+      if (url.endsWith("/plugin-tools")) {
+        return jsonResponse([]);
+      }
       if (url.endsWith("/readiness")) {
         return jsonResponse({
           ok: true,
@@ -587,6 +696,8 @@ describe("App", () => {
 
     render(<App />);
 
+    fireEvent.click(await screen.findByRole("tab", { name: "Ops" }));
+
     await screen.findByText("Workspace environment ready");
     expect(screen.queryByRole("button", { name: /disable plugin/i })).toBeNull();
     expect(screen.getByText(/Required plugin; toggling disabled in console\./i)).not.toBeNull();
@@ -594,6 +705,8 @@ describe("App", () => {
 
   it("opens the Meegle authorization URL and polls until authorized", async () => {
     render(<App />);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Ops" }));
 
     await screen.findByText("credentials missing");
     fireEvent.click(screen.getByRole("button", { name: /authorize meegle/i }));
@@ -618,11 +731,24 @@ describe("App", () => {
   it("shows the global ops panel with ranked event types and abnormal tasks", async () => {
     render(<App />);
 
+    fireEvent.click(await screen.findByRole("tab", { name: "Ops" }));
+
     await screen.findByText("Global Event / Ops");
     expect(screen.getAllByText("execution / retry_scheduled").length).toBeGreaterThan(0);
     expect(screen.getByText("Recent Abnormal Tasks")).not.toBeNull();
     expect(screen.getByText(/Execution failure blocked task/i)).not.toBeNull();
     expect(screen.getByText("Global Watched Feed")).not.toBeNull();
+  });
+
+  it("switches from Ops to Tasks when an abnormal task is selected", async () => {
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Ops" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Repair tests/i }));
+
+    expect(screen.getByRole("tab", { name: "Tasks" }).getAttribute("aria-selected")).toBe("true");
+    await screen.findByText("Automatic retry stopped and the task was blocked.");
+    expect(screen.getByText("repo-b#dev")).not.toBeNull();
   });
 
   it("surfaces retry and block execution summaries in task detail", async () => {
@@ -740,6 +866,9 @@ describe("App", () => {
       if (url.endsWith("/plugin-configs")) {
         return jsonResponse([]);
       }
+      if (url.endsWith("/plugin-tools")) {
+        return jsonResponse([]);
+      }
       if (url.endsWith("/readiness")) {
         return jsonResponse({
           ok: true,
@@ -760,6 +889,7 @@ describe("App", () => {
 
     await screen.findByText("No tasks have been synced yet.");
     expect(screen.getByText("No task selected.")).not.toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Ops" }));
     expect(screen.getByText("No agents registered.")).not.toBeNull();
     expect(screen.getByText("No plugins registered.")).not.toBeNull();
   });

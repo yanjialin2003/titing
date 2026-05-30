@@ -13,7 +13,7 @@ import {
   LocalWorktreeEnvironmentPlugin,
   RootLogsPlugin
 } from "./plugins";
-import { ServerConfig } from "./config";
+import { CONFIG_DEFAULTS, ServerConfig } from "./config";
 import { FileExecutionLogRepository } from "./log-adapters";
 import { mapMeegleTask, normalizeRepoUrl } from "./plugins/shared";
 import { parseWorkflowDefinition } from "./plugins/workflow";
@@ -944,6 +944,38 @@ describe("MeegleTaskIntegrationPlugin", () => {
     }
   });
 
+  it("declares Meegle CLI tool readiness independently from authorization", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "titing-meegle-tools-"));
+    try {
+      const bin = join(sandbox, "fake-meegle");
+      await writeFakeMeegleCli(bin);
+      const plugin = new MeegleTaskIntegrationPlugin({
+        ...createConfig(sandbox),
+        plugins: {
+          ...createConfig(sandbox).plugins,
+          meegle: {
+            ...createConfig(sandbox).plugins.meegle,
+            mode: "polling",
+            cliBin: bin,
+            tasksFile: null,
+            resultsFile: null,
+            webhookSecret: null
+          }
+        }
+      });
+
+      expect(plugin.tools()).toEqual([
+        expect.objectContaining({
+          id: "meegle-cli",
+          detectCommand: { command: [bin, "version"] },
+          verifyCommand: { command: [bin, "version"] }
+        })
+      ]);
+    } finally {
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it("falls back to workitem CLI queries and reports results back to Meegle comments", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "titing-meegle-cli-"));
     const previousLegacy = process.env.MEEGLE_TEST_LEGACY;
@@ -1185,6 +1217,7 @@ describe("MeegleTaskIntegrationPlugin", () => {
             ...createConfig(sandbox).plugins.meegle,
             mode: "polling",
             cliBin: bin,
+            authHost: CONFIG_DEFAULTS.plugins.meegle.authHost,
             tasksFile: null,
             resultsFile: null,
             webhookSecret: null
@@ -1231,8 +1264,25 @@ describe("MeegleTaskIntegrationPlugin", () => {
 
       await plugin.logoutAuth();
       const logLines = (await readFile(logPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
-      expect(logLines).toContainEqual(expect.arrayContaining(["auth", "login", "--device-code", "--phase", "init"]));
-      expect(logLines).toContainEqual(expect.arrayContaining(["auth", "login", "--device-code", "--phase", "poll", "--once"]));
+      expect(logLines).toContainEqual(expect.arrayContaining([
+        "auth",
+        "login",
+        "--device-code",
+        "--phase",
+        "init",
+        "--host",
+        "project.feishu.cn"
+      ]));
+      expect(logLines).toContainEqual(expect.arrayContaining([
+        "auth",
+        "login",
+        "--device-code",
+        "--phase",
+        "poll",
+        "--once",
+        "--host",
+        "project.feishu.cn"
+      ]));
       expect(logLines).toContainEqual(["auth", "logout", "--format", "json"]);
     } finally {
       process.env.MEEGLE_TEST_AUTH_STATE = previousAuthState;
@@ -1431,6 +1481,10 @@ if (args[0] === "auth" && args[1] === "login" && args.includes("--device-code") 
 }
 if (args[0] === "auth" && args[1] === "logout") {
   print({ ok: true });
+  process.exit(0);
+}
+if (args[0] === "version") {
+  process.stdout.write("1.0.6");
   process.exit(0);
 }
 if (args[0] === "task" && args[1] === "list") {

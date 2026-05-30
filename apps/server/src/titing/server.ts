@@ -23,6 +23,7 @@ import { FileExecutionLogRepository, FileLogEventStream } from "./log-adapters";
 import { runMigrations } from "./migration-runner";
 import { buildOpsView } from "./ops-view";
 import { verifyDatabaseConnection } from "./startup-errors";
+import { ToolInstallerService } from "./tool-installer";
 import {
   PgAgentRepository,
   PgEvalResultRepository,
@@ -152,11 +153,12 @@ export async function buildServer(config: ServerConfig = readConfig()) {
  */
 export async function buildServerWithState(
   state: BootstrapState,
-  options: { schedulerIntervalMs?: number; logger?: boolean; startScheduler?: boolean } = {}
+  options: { schedulerIntervalMs?: number; logger?: boolean; startScheduler?: boolean; toolRoot?: string } = {}
 ) {
   const fastify = Fastify({ logger: options.logger ?? false });
   await fastify.register(cors, { origin: true });
-  wireRoutes(fastify, state);
+  const toolInstaller = new ToolInstallerService(state.plugins, state.config, state.events, options.toolRoot);
+  wireRoutes(fastify, state, toolInstaller);
 
   const startScheduler = options.startScheduler ?? true;
   const schedulerTimer = startScheduler
@@ -185,7 +187,7 @@ export async function buildServerWithState(
 }
 
 /** 挂载错误处理、`/api` 路由、SSE，以及实现了 `HttpRoutePlugin.registerRoutes` 的插件路由。 */
-function wireRoutes(fastify: FastifyInstance, state: BootstrapState): void {
+function wireRoutes(fastify: FastifyInstance, state: BootstrapState, toolInstaller: ToolInstallerService): void {
   fastify.setErrorHandler((error: Error, _request: FastifyRequest, reply: FastifyReply) => {
     if (error instanceof NotFoundError) {
       void reply.status(404).send({ error: error.message });
@@ -380,6 +382,11 @@ function wireRoutes(fastify: FastifyInstance, state: BootstrapState): void {
     return state.services.recoverAgent(params.id);
   });
   fastify.get("/api/plugins", async () => state.services.listPlugins());
+  fastify.get("/api/plugin-tools", async () => toolInstaller.listTools());
+  fastify.post("/api/plugins/:pluginId/tools/:toolId/install", async (request: FastifyRequest) => {
+    const params = request.params as { pluginId: string; toolId: string };
+    return toolInstaller.install(params.pluginId, params.toolId);
+  });
   fastify.get("/api/plugin-configs", async () => state.services.listPluginConfigs());
   fastify.post("/api/plugin-configs", async (request: FastifyRequest) => {
     const body = request.body as {
@@ -406,11 +413,13 @@ function wireRoutes(fastify: FastifyInstance, state: BootstrapState): void {
   fastify.post("/api/debug/scheduler", async () => state.services.runSchedulerDispatchNow());
 
   // Server-Sent Events：先 replay 当前快照，再订阅后续；客户端断开时取消监听。
-  fastify.get("/api/events", async (_request: FastifyRequest, reply: FastifyReply) => {
+  fastify.get("/api/events", async (request: FastifyRequest, reply: FastifyReply) => {
+    const origin = request.headers.origin;
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
-      Connection: "keep-alive"
+      Connection: "keep-alive",
+      ...(typeof origin === "string" ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {})
     });
 
     for (const event of state.events.snapshot()) {

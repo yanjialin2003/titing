@@ -1,9 +1,11 @@
 import { InMemoryEventStream } from "./event-stream";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
+import { IncomingHttpHeaders, request as httpRequest } from "node:http";
 import { promisify } from "node:util";
+import { FastifyInstance } from "fastify";
 
 jest.mock("./database", () => ({
   createDatabase: () => ({
@@ -18,6 +20,7 @@ jest.mock("./database", () => ({
 import { buildServerWithState, seedAgents } from "./server";
 import { CONFIG_DEFAULTS, ServerConfig } from "./config";
 import { createBuiltinPlugins } from "./plugins";
+import { CodexExecutionPlugin } from "./plugins/execution";
 import { NotFoundError, TitingServices } from "@titing/core";
 import {
   AgentRecord,
@@ -25,10 +28,15 @@ import {
   EvalResult,
   ExecutionLogRecord,
   ExecutionRecord,
+  ExecutionPlugin,
+  ExecutionResult,
   ObservabilityEvent,
+  PreparedWorkspace,
   PluginConfig,
+  PluginHealth,
   PRRevisionRecord,
   RepairGoal,
+  RuntimePlugin,
   TaskTransition,
   TitingTask,
   WorkflowPhase,
@@ -295,6 +303,135 @@ describe("titing server handlers", () => {
     }
   });
 
+  it("includes CORS headers on the SSE event stream", async () => {
+    const state = createState();
+    await state.events.publish(createOpsEvent({
+      id: "event-cors",
+      traceId: "trace-cors",
+      eventType: "scheduler.tick_started",
+      message: "Scheduler tick started",
+      createdAt: new Date("2026-05-11T00:00:00.000Z")
+    }));
+    const server = await buildServerWithState(state, { startScheduler: false });
+    try {
+      const headers = await readSseHeaders(server, "http://localhost:5173");
+
+      expect(headers["access-control-allow-origin"]).toBe("http://localhost:5173");
+      expect(headers["content-type"]).toContain("text/event-stream");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reports plugin tool dependency status", async () => {
+    const state = createState();
+    state.plugins = [createToolPlugin() as RuntimePlugin];
+    const server = await buildServerWithState(state, { startScheduler: false });
+    try {
+      const response = await server.inject({ method: "GET", url: "/api/plugin-tools" });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual([
+        expect.objectContaining({
+          pluginId: "toolful",
+          toolId: "fake-tool",
+          displayName: "Fake Tool",
+          required: true,
+          status: "missing",
+          message: expect.stringContaining("Failed")
+        })
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("installs a plugin tool with the configured execution agent and verifies it", async () => {
+    const toolRoot = await mkdtemp(join(tmpdir(), "titing-tools-"));
+    const execution = createToolInstallExecutionPlugin();
+    const state = createState();
+    state.plugins = [createToolPlugin() as RuntimePlugin, execution];
+    const server = await buildServerWithState(state, { startScheduler: false, toolRoot });
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/api/plugins/toolful/tools/fake-tool/install"
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual(expect.objectContaining({
+        pluginId: "toolful",
+        toolId: "fake-tool",
+        status: "ready",
+        installExitCode: 0
+      }));
+      expect(execution.workspaces[0]).toEqual(expect.objectContaining({
+        workspacePath: join(toolRoot, "toolful", "fake-tool"),
+        repoPath: join(toolRoot, "toolful", "fake-tool")
+      }));
+      expect(state.events.snapshot().map((event) => event.eventType)).toEqual(expect.arrayContaining([
+        "plugin.tool_install_started",
+        "plugin.tool_install_completed"
+      ]));
+    } finally {
+      await server.close();
+      await rm(toolRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("writes workflow prompts that real execution plugins can parse for tool installs", async () => {
+    const toolRoot = await mkdtemp(join(tmpdir(), "titing-tools-"));
+    const fakeCodexBin = join(toolRoot, "fake-codex");
+    await writeFakeToolInstallerCodex(fakeCodexBin);
+    const state = createState();
+    state.plugins = [createToolPlugin() as RuntimePlugin, new CodexExecutionPlugin(fakeCodexBin, 60_000)];
+    const server = await buildServerWithState(state, { startScheduler: false, toolRoot });
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/api/plugins/toolful/tools/fake-tool/install"
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual(expect.objectContaining({
+        pluginId: "toolful",
+        toolId: "fake-tool",
+        status: "ready",
+        installExitCode: 0
+      }));
+    } finally {
+      await server.close();
+      await rm(toolRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("returns a failed plugin tool install result when verification still fails", async () => {
+    const toolRoot = await mkdtemp(join(tmpdir(), "titing-tools-"));
+    const execution = createToolInstallExecutionPlugin({ installBinary: false });
+    const state = createState();
+    state.plugins = [createToolPlugin() as RuntimePlugin, execution];
+    const server = await buildServerWithState(state, { startScheduler: false, toolRoot });
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/api/plugins/toolful/tools/fake-tool/install"
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual(expect.objectContaining({
+        pluginId: "toolful",
+        toolId: "fake-tool",
+        status: "failed",
+        installExitCode: 0,
+        message: expect.stringContaining("Failed to verify Fake Tool")
+      }));
+      expect(state.events.snapshot().map((event) => event.eventType)).toContain("plugin.tool_install_failed");
+    } finally {
+      await server.close();
+      await rm(toolRoot, { recursive: true, force: true });
+    }
+  });
+
   it("aggregates global ops events into ranked counts and abnormal tasks", async () => {
     const state = createState({
       listTasks: async () => [
@@ -454,10 +591,13 @@ describe("titing server handlers", () => {
   it("exposes Meegle browser authorization routes from the plugin registry", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "titing-server-meegle-auth-"));
     const previousAuthState = process.env.MEEGLE_TEST_AUTH_STATE;
+    const previousLog = process.env.MEEGLE_TEST_LOG;
     try {
       const bin = join(sandbox, "fake-meegle");
+      const logPath = join(sandbox, "cli-log.jsonl");
       await writeServerFakeMeegleCli(bin);
       process.env.MEEGLE_TEST_AUTH_STATE = "unauthenticated";
+      process.env.MEEGLE_TEST_LOG = logPath;
 
       const state = createState();
       state.config = {
@@ -468,6 +608,7 @@ describe("titing server handlers", () => {
             ...state.config.plugins.meegle,
             mode: "polling",
             cliBin: bin,
+            authHost: CONFIG_DEFAULTS.plugins.meegle.authHost,
             tasksFile: null,
             resultsFile: null,
             webhookSecret: null
@@ -522,11 +663,32 @@ describe("titing server handlers", () => {
           status: "authenticated",
           authenticated: true
         }));
+        const logLines = (await readFile(logPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
+        expect(logLines).toContainEqual(expect.arrayContaining([
+          "auth",
+          "login",
+          "--device-code",
+          "--phase",
+          "init",
+          "--host",
+          "project.feishu.cn"
+        ]));
+        expect(logLines).toContainEqual(expect.arrayContaining([
+          "auth",
+          "login",
+          "--device-code",
+          "--phase",
+          "poll",
+          "--once",
+          "--host",
+          "project.feishu.cn"
+        ]));
       } finally {
         await server.close();
       }
     } finally {
       process.env.MEEGLE_TEST_AUTH_STATE = previousAuthState;
+      process.env.MEEGLE_TEST_LOG = previousLog;
       await rm(sandbox, { recursive: true, force: true });
     }
   });
@@ -924,6 +1086,61 @@ function createPlugins() {
   ];
 }
 
+function createToolPlugin() {
+  return {
+    id: "toolful",
+    kind: "task-integration" as const,
+    priority: 100,
+    capabilities: ["toolful"],
+    health: async (): Promise<PluginHealth> => ({ healthy: true, message: "ok" }),
+    pullTasks: async () => [],
+    reportResult: async () => undefined,
+    tools: () => [
+      {
+        id: "fake-tool",
+        displayName: "Fake Tool",
+        required: true,
+        detectCommand: { command: ["fake-tool", "--version"] },
+        verifyCommand: { command: ["fake-tool", "--version"] },
+        agentInstallInstructions: "Install fake-tool into ./bin/fake-tool and make it executable.",
+        expectedBinaries: ["fake-tool"]
+      }
+    ]
+  };
+}
+
+function createToolInstallExecutionPlugin(options: { installBinary?: boolean } = {}): ExecutionPlugin & { workspaces: PreparedWorkspace[] } {
+  const workspaces: PreparedWorkspace[] = [];
+  return {
+    id: "codex",
+    kind: "execution",
+    priority: 200,
+    capabilities: ["codex"],
+    workspaces,
+    health: async () => ({ healthy: true, message: "fake execution ready" }),
+    execute: async (_task, workspace): Promise<ExecutionResult> => {
+      workspaces.push(workspace);
+      if (options.installBinary !== false) {
+        const binPath = join(workspace.repoPath, "bin", "fake-tool");
+        await mkdir(join(workspace.repoPath, "bin"), { recursive: true });
+        await writeFile(binPath, "#!/bin/sh\necho fake-tool 1.0\n");
+        await chmod(binPath, 0o755);
+      }
+      return {
+        exitCode: 0,
+        stdout: "installed",
+        stderr: "",
+        summary: "fake-tool installed",
+        sessionId: null,
+        timedOut: false,
+        errorCategory: "none",
+        timeoutCategory: "none",
+        metadata: {}
+      };
+    }
+  };
+}
+
 async function seedOpsEvents(stream: InMemoryEventStream): Promise<void> {
   const base = new Date("2026-05-11T00:00:00.000Z");
   const events: ObservabilityEvent[] = [
@@ -982,11 +1199,70 @@ function createOpsEvent(
   };
 }
 
+async function readSseHeaders(server: FastifyInstance, origin: string): Promise<IncomingHttpHeaders> {
+  await server.listen({ port: 0, host: "127.0.0.1" });
+  const address = server.server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Unable to resolve test server address");
+  }
+
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      request.destroy();
+      reject(new Error("Timed out waiting for SSE headers"));
+    }, 1_000);
+    const request = httpRequest({
+      host: "127.0.0.1",
+      port: address.port,
+      path: "/api/events",
+      method: "GET",
+      headers: { Origin: origin }
+    }, (response) => {
+      const headers = response.headers;
+      clearTimeout(timeout);
+      response.destroy();
+      request.destroy();
+      resolve(headers);
+    });
+    request.on("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    request.end();
+  });
+}
+
+async function writeFakeToolInstallerCodex(path: string): Promise<void> {
+  await writeFile(
+    path,
+    `#!/usr/bin/env node
+const fs = require("fs");
+const path = require("path");
+const args = process.argv.slice(2);
+const cwdIndex = args.indexOf("-C");
+const repoPath = cwdIndex >= 0 ? args[cwdIndex + 1] : process.cwd();
+fs.mkdirSync(path.join(repoPath, "bin"), { recursive: true });
+const binPath = path.join(repoPath, "bin", "fake-tool");
+fs.writeFileSync(binPath, "#!/bin/sh\\necho fake-tool 1.0\\n", { mode: 0o755 });
+fs.chmodSync(binPath, 0o755);
+const outputIndex = args.indexOf("-o");
+if (outputIndex >= 0) fs.writeFileSync(args[outputIndex + 1], "fake-tool installed");
+console.log(JSON.stringify({ session_id: "11111111-1111-4111-8111-111111111111" }));
+`
+  );
+  await chmod(path, 0o755);
+}
+
 async function writeServerFakeMeegleCli(path: string): Promise<void> {
   await writeFile(
     path,
     `#!/usr/bin/env node
+const fs = require("node:fs");
 const args = process.argv.slice(2);
+const logPath = process.env.MEEGLE_TEST_LOG;
+if (logPath) {
+  fs.appendFileSync(logPath, JSON.stringify(args) + "\\n");
+}
 const print = (value) => process.stdout.write(JSON.stringify(value));
 if (args[0] === "auth" && args[1] === "status") {
   if (process.env.MEEGLE_TEST_AUTH_STATE === "unauthenticated") {

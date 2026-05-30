@@ -79,6 +79,19 @@ type PluginConfig = {
   config: Record<string, unknown>;
 };
 
+type PluginToolStatus = {
+  pluginId: string;
+  pluginKind: string;
+  toolId: string;
+  displayName: string;
+  required: boolean;
+  status: "ready" | "missing" | "failed";
+  message: string;
+  expectedBinaries: string[];
+  installExitCode?: number;
+  installSummary?: string;
+};
+
 type MeegleAuthStart = {
   status: "pending";
   authenticated: false;
@@ -210,6 +223,7 @@ type EventCategory =
   | "governance"
   | "environment"
   | "other";
+type ActiveTab = "tasks" | "ops";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000/api";
 
@@ -229,6 +243,7 @@ export default function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [pluginConfigs, setPluginConfigs] = useState<PluginConfig[]>([]);
+  const [pluginTools, setPluginTools] = useState<PluginToolStatus[]>([]);
   const [readiness, setReadiness] = useState<Readiness | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
@@ -245,10 +260,12 @@ export default function App() {
   });
   const [streamStatus, setStreamStatus] = useState<StreamStatus>("connecting");
   const [streamRetryToken, setStreamRetryToken] = useState(0);
+  const [activeTab, setActiveTab] = useState<ActiveTab>("tasks");
   const [taskQuery, setTaskQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [eventCategoryFilter, setEventCategoryFilter] = useState<EventCategory>("all");
   const [togglingPluginId, setTogglingPluginId] = useState<string | null>(null);
+  const [installingToolKey, setInstallingToolKey] = useState<string | null>(null);
 
   useEffect(() => {
     void refreshAll();
@@ -369,17 +386,28 @@ export default function App() {
     : null;
   const selectedPluginEnabled = selectedPluginConfig?.enabled ?? true;
   const selectedPluginToggleBlocked = selectedPlugin ? isPluginToggleBlocked(selectedPlugin.kind) : false;
+  const selectedPluginTools = selectedPlugin ? pluginTools.filter((tool) => tool.pluginId === selectedPlugin.id) : [];
 
   async function refreshAll(): Promise<void> {
     setIsRefreshing(true);
     try {
-      const [dashboardResponse, opsResponse, tasksResponse, agentsResponse, pluginsResponse, pluginConfigsResponse, readinessResponse] = await Promise.all([
+      const [
+        dashboardResponse,
+        opsResponse,
+        tasksResponse,
+        agentsResponse,
+        pluginsResponse,
+        pluginConfigsResponse,
+        pluginToolsResponse,
+        readinessResponse
+      ] = await Promise.all([
         fetchJson<DashboardData>("/dashboard"),
         fetchJson<OpsSnapshot>("/ops/events"),
         fetchJson<Task[]>("/tasks"),
         fetchJson<Agent[]>("/agents"),
         fetchJson<Plugin[]>("/plugins"),
         fetchJson<PluginConfig[]>("/plugin-configs"),
+        fetchJson<PluginToolStatus[]>("/plugin-tools"),
         fetchJson<Readiness>("/readiness")
       ]);
       setDashboard(dashboardResponse);
@@ -388,6 +416,7 @@ export default function App() {
       setAgents(agentsResponse);
       setPlugins(pluginsResponse);
       setPluginConfigs(pluginConfigsResponse);
+      setPluginTools(pluginToolsResponse);
       setReadiness(readinessResponse);
       setRefreshError(null);
     } catch (refreshError) {
@@ -492,6 +521,25 @@ export default function App() {
     }
   }
 
+  async function installPluginTool(tool: PluginToolStatus): Promise<void> {
+    const toolKey = `${tool.pluginId}:${tool.toolId}`;
+    setInstallingToolKey(toolKey);
+    try {
+      const result = await postJson<PluginToolStatus & { installSummary?: string }>(
+        `/plugins/${encodeURIComponent(tool.pluginId)}/tools/${encodeURIComponent(tool.toolId)}/install`
+      );
+      if (result.status === "failed") {
+        throw new Error(result.message || result.installSummary || `Failed to install ${tool.displayName}`);
+      }
+      await refreshAll();
+      setDetailError(null);
+    } catch (installError) {
+      setDetailError(installError instanceof Error ? installError.message : String(installError));
+    } finally {
+      setInstallingToolKey((current) => (current === toolKey ? null : current));
+    }
+  }
+
   async function pollMeegleAuthorization(input: MeegleAuthStart): Promise<void> {
     try {
       const result = await postJson<MeegleAuthPoll>("/integrations/meegle/auth/poll", {
@@ -569,12 +617,40 @@ export default function App() {
       ) : null}
       {detailError ? <section className="banner danger">{detailError}</section> : null}
 
-      <section className="stats-grid">
-        <StatCard title="Tasks" value={dashboard?.tasks.total ?? 0} detail={formatCounts(dashboard?.tasks.byStatus ?? {})} />
-        <StatCard title="Agents" value={dashboard?.agents.total ?? 0} detail={formatCounts(dashboard?.agents.byStatus ?? {})} />
-        <StatCard title="Plugins" value={dashboard?.plugins.total ?? 0} detail={`${dashboard?.plugins.healthy ?? 0} healthy`} />
-      </section>
+      <nav className="workspace-tabs" role="tablist" aria-label="Workspace tabs">
+        <button
+          aria-selected={activeTab === "tasks"}
+          className={`workspace-tab ${activeTab === "tasks" ? "workspace-tab-active" : ""}`}
+          onClick={() => setActiveTab("tasks")}
+          role="tab"
+          type="button"
+        >
+          Tasks
+        </button>
+        <button
+          aria-selected={activeTab === "ops"}
+          className={`workspace-tab ${activeTab === "ops" ? "workspace-tab-active" : ""}`}
+          onClick={() => setActiveTab("ops")}
+          role="tab"
+          type="button"
+        >
+          Ops
+        </button>
+      </nav>
 
+      {activeTab === "tasks" ? (
+        <section className="stats-grid task-stats-grid">
+          <StatCard title="Tasks" value={dashboard?.tasks.total ?? 0} detail={formatCounts(dashboard?.tasks.byStatus ?? {})} />
+        </section>
+      ) : (
+        <section className="stats-grid">
+          <StatCard title="Tasks" value={dashboard?.tasks.total ?? 0} detail={formatCounts(dashboard?.tasks.byStatus ?? {})} />
+          <StatCard title="Agents" value={dashboard?.agents.total ?? 0} detail={formatCounts(dashboard?.agents.byStatus ?? {})} />
+          <StatCard title="Plugins" value={dashboard?.plugins.total ?? 0} detail={`${dashboard?.plugins.healthy ?? 0} healthy`} />
+        </section>
+      )}
+
+      {activeTab === "ops" ? (
       <section className="panel ops-panel">
         <div className="panel-header">
           <div>
@@ -627,7 +703,15 @@ export default function App() {
             </div>
             <div className="timeline-list compact-list">
               {(opsSnapshot?.recentAbnormalTasks ?? []).map((item) => (
-                <button className="ops-task-row" key={`${item.taskId}-${item.eventType}-${item.createdAt}`} onClick={() => setSelectedTaskId(item.taskId)} type="button">
+                <button
+                  className="ops-task-row"
+                  key={`${item.taskId}-${item.eventType}-${item.createdAt}`}
+                  onClick={() => {
+                    setSelectedTaskId(item.taskId);
+                    setActiveTab("tasks");
+                  }}
+                  type="button"
+                >
                   <div>
                     <p className="timeline-title">
                       {item.title}
@@ -670,8 +754,11 @@ export default function App() {
           </article>
         </div>
       </section>
+      ) : null}
 
-      <main className="console-grid">
+      <main className={activeTab === "tasks" ? "tasks-workspace" : "ops-workspace"}>
+        {activeTab === "tasks" ? (
+        <>
         <section className="panel task-panel">
           <div className="panel-header">
             <h2>Tasks</h2>
@@ -975,6 +1062,10 @@ export default function App() {
           )}
         </section>
 
+        </>
+        ) : null}
+
+        {activeTab === "ops" ? (
         <section className="panel sidebar-panel">
           <div className="panel-header">
             <h2>Agents</h2>
@@ -1087,6 +1178,41 @@ export default function App() {
                     ) : null}
                   </div>
                 ) : null}
+                <div className="config-block">
+                  <div className="subpanel-header">
+                    <p className="eyebrow compact">Plugin Tools</p>
+                    <span>{selectedPluginTools.length}</span>
+                  </div>
+                  <div className="stack compact-stack">
+                    {selectedPluginTools.map((tool) => {
+                      const toolKey = `${tool.pluginId}:${tool.toolId}`;
+                      const installing = installingToolKey === toolKey;
+                      return (
+                        <article className="tool-row" key={toolKey}>
+                          <div className="card-head">
+                            <h4>{tool.displayName}</h4>
+                            <span className={`badge ${tool.status === "ready" ? "status-done" : "status-failed"}`}>
+                              {tool.status}
+                            </span>
+                          </div>
+                          <p className="meta">{tool.message}</p>
+                          <p className="mono">{tool.expectedBinaries.join(", ") || "no expected binaries"}</p>
+                          {tool.status !== "ready" ? (
+                            <button
+                              className="primary-button"
+                              disabled={installing}
+                              onClick={() => void installPluginTool(tool)}
+                              type="button"
+                            >
+                              {installing ? "Installing..." : "Install with Agent"}
+                            </button>
+                          ) : null}
+                        </article>
+                      );
+                    })}
+                    {selectedPluginTools.length === 0 ? <p className="meta">No tool dependencies declared.</p> : null}
+                  </div>
+                </div>
                 <p className="mono">{selectedPlugin.capabilities.join(", ") || "no capabilities"}</p>
                 <div className="detail-metrics plugin-metrics">
                   <Metric
@@ -1105,6 +1231,7 @@ export default function App() {
             )}
           </article>
         </section>
+        ) : null}
       </main>
     </div>
   );

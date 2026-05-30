@@ -21,6 +21,20 @@ export type PluginHealth = {
   message: string;
 };
 
+export type PluginToolCommand = {
+  command: string[];
+};
+
+export type PluginToolRequirement = {
+  id: string;
+  displayName: string;
+  required: boolean;
+  detectCommand: PluginToolCommand;
+  verifyCommand: PluginToolCommand;
+  agentInstallInstructions: string;
+  expectedBinaries: string[];
+};
+
 export type NeedsHumanPayload = {
   reason: string;
   stopReason: "high_risk" | "repeated_failure" | "no_effective_diff";
@@ -73,6 +87,7 @@ export interface RuntimePlugin {
   manifest?: PluginManifest;
   init?(config: PluginConfig | null): Promise<void>;
   health(): Promise<PluginHealth>;
+  tools?(): Promise<PluginToolRequirement[]> | PluginToolRequirement[];
   close?(): Promise<void>;
 }
 
