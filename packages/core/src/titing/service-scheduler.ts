@@ -15,6 +15,7 @@ import {
   readHumanLoopMetadata,
   ServiceConfig,
   ServiceDependencies,
+  isLocalPlaceholderAgent,
   sortHumanReplies,
   sortTaskPriority,
   trimReplyIds
@@ -199,11 +200,28 @@ export class ServiceScheduler {
 
   /**
    * 心跳早于 `now - agentOfflineTimeoutMs` 的 Agent：`running` 任务踢回 `queued`，Agent 标为 `offline`。
+   * 本地占位 Agent（`labels: ["local"]`）在 idle 且无任务时刷新心跳，offline 时自动 revive，避免 dev 环境 dispatch 饿死。
    */
   private async recoverOfflineAgentsAndTasks(): Promise<void> {
     const staleBefore = new Date(this.support.now().getTime() - this.config.agentOfflineTimeoutMs);
     const agents = await this.deps.agents.list();
     for (const agent of agents) {
+      if (isLocalPlaceholderAgent(agent) && agent.taskId === null) {
+        if (agent.status === "offline") {
+          agent.status = "idle";
+          agent.lastHeartbeatAt = this.support.now();
+          agent.updatedAt = this.support.now();
+          await this.deps.agents.upsert(agent);
+          await this.support.publishAgentEvent("agent.recovered", "Local placeholder agent revived", agent);
+          continue;
+        }
+        if (agent.status === "idle") {
+          agent.lastHeartbeatAt = this.support.now();
+          agent.updatedAt = this.support.now();
+          await this.deps.agents.upsert(agent);
+          continue;
+        }
+      }
       if (agent.lastHeartbeatAt > staleBefore) {
         continue;
       }

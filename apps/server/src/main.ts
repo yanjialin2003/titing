@@ -28,6 +28,9 @@ function loadEnvFile(filePath: string): void {
     if (!key) {
       continue;
     }
+    if (process.env[key] !== undefined) {
+      continue;
+    }
 
     let value = trimmed.slice(equalsIndex + 1).trim();
     if ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'"))) {

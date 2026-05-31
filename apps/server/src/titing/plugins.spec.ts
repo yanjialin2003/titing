@@ -493,6 +493,67 @@ console.log(JSON.stringify({ session_id: "11111111-1111-4111-8111-111111111111" 
     }
   });
 
+  it("renders workflow artifact paths and fails artifact_exists nodes when the artifact is missing", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "titing-codex-"));
+    try {
+      const repoPath = join(sandbox, "repo");
+      await mkdir(repoPath, { recursive: true });
+      await writeWorkflowPrompts(repoPath, {
+        root: true,
+        content: `## Agents 默认执行流程
+- \`GoalDefinition\`
+
+## 节点 Prompt 模板
+
+### GoalDefinition
+
+\`\`\`text
+Generate goal.yaml for {{taskId}}.
+\`\`\`
+
+- \`requiresApproval: false\`
+- \`loopEnabled: false\`
+- \`maxLoops: 1\`
+- \`nodeType: goal_definition\`
+- \`artifactPath: docs/titing/{{taskId}}/goal.yaml\`
+- \`exitWhen: artifact_exists\`
+`
+      });
+      const bin = join(sandbox, "fake-codex");
+      await writeFile(
+        bin,
+        `#!/usr/bin/env node
+const fs = require("fs");
+const args = process.argv.slice(2);
+const outputIndex = args.indexOf("-o");
+if (outputIndex >= 0) fs.writeFileSync(args[outputIndex + 1], "goal definition summary");
+console.log(JSON.stringify({ session_id: "11111111-1111-4111-8111-111111111111" }));
+`
+      );
+      await execFileAsync("chmod", ["+x", bin]);
+
+      const plugin = new CodexExecutionPlugin(bin, 60_000);
+      await mkdir(join(sandbox, "artifacts"), { recursive: true });
+      const workspace = createWorkspace(sandbox, repoPath);
+      const result = await plugin.execute(createTask(repoPath), workspace, null);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.summary).toContain("Required workflow artifact missing: docs/titing/task-1/goal.yaml");
+      expect(result.metadata).toEqual(expect.objectContaining({
+        nodeExecutions: [
+          expect.objectContaining({
+            node: "GoalDefinition",
+            nodeType: "goal_definition",
+            artifactPath: "docs/titing/task-1/goal.yaml",
+            exitWhen: "artifact_exists"
+          })
+        ]
+      }));
+    } finally {
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it("fails with a workflow-prompts error when the repo has no WORKFLOW_PROMPTS.md", async () => {
     const sandbox = await mkdtemp(join(tmpdir(), "titing-codex-"));
     try {

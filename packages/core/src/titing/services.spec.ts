@@ -10,13 +10,17 @@ import {
   ExecutionRecord,
   ExecutionRepository,
   ExecutionResult,
+  GoalReport,
+  HumanReview,
   HumanReply,
   NeedsHumanPayload,
   ObservabilityGovernancePlugin,
   PluginConfigRepository,
   PreparedWorkspace,
   PRRevisionRecord,
+  PullRequestPlatformPlugin,
   PullRequestRecord,
+  ReleaseReviewRecord,
   QualityPlugin,
   RepairGoal,
   RepairGoalRepository,
@@ -29,7 +33,9 @@ import {
   WorkflowArtifact,
   WorkflowPhaseRecord
 } from "@titing/plugin-api";
-import { buildGoalReport } from "./goal-verifier";
+import { buildGoalReport, buildGoalReportFromEvaluation } from "./goal-verifier";
+import { parseGoalYaml } from "./goal-definition";
+import { buildRiskReport } from "./risk-report";
 import { PluginRuntime } from "./plugin-runtime";
 import { TitingServices } from "./services";
 import { assertValidWorkflowPhaseTransition } from "./sdlc-state-machine";
@@ -76,6 +82,101 @@ describe("TitingServices", () => {
     expect(report.gapAnalysis?.nextActions).toContain("Generate deliverable goal_report");
   });
 
+  it("builds goal reports from quality evidence goal criteria", () => {
+    const report = buildGoalReportFromEvaluation({
+      id: "report-from-quality",
+      now: new Date("2026-05-30T00:00:00.000Z"),
+      goal: {
+        id: "goal-quality",
+        taskId: "task-quality",
+        title: "Quality-backed goal",
+        objective: "Verify evidence",
+        acceptanceCriteria: [
+          { id: "ac_unit", description: "Unit behavior passes", verification: "unit_test" },
+          { id: "ac_manual", description: "Reviewer confirms UX", verification: "manual_review" },
+          { id: "ac_contract", description: "Contract remains stable", verification: "contract_check" }
+        ],
+        constraints: ["Do not change public API"],
+        nonGoals: [],
+        deliverables: ["code", "goal_report"],
+        successDefinition: [],
+        artifactPath: "docs/titing/task-quality/goal.yaml",
+        createdAt: new Date("2026-05-30T00:00:00.000Z"),
+        updatedAt: new Date("2026-05-30T00:00:00.000Z")
+      },
+      artifacts: [
+        { id: "code-artifact", taskId: "task-quality", repo: "repo", branch: "main", type: "code", path: "src/index.ts", schemaVersion: 1, metadata: {}, createdAt: new Date("2026-05-30T00:00:00.000Z"), updatedAt: new Date("2026-05-30T00:00:00.000Z") },
+        { id: "report-artifact", taskId: "task-quality", repo: "repo", branch: "main", type: "goal_report", path: "docs/titing/task-quality/goal_report.json", schemaVersion: 1, metadata: {}, createdAt: new Date("2026-05-30T00:00:00.000Z"), updatedAt: new Date("2026-05-30T00:00:00.000Z") }
+      ],
+      evaluation: {
+        score: 70,
+        riskLevel: "medium",
+        checks: [],
+        acceptanceStatus: "failed",
+        failureClass: "contract",
+        evidence: {
+          goalCriteria: [
+            { criterionId: "ac_unit", status: "passed", source: "quality", detail: "unit test passed" },
+            { criterionId: "ac_manual", status: "needs_human", source: "manual_review", detail: "awaiting reviewer" },
+            { criterionId: "ac_contract", status: "failed", source: "quality", detail: "contract check failed" }
+          ],
+          constraintViolations: ["Public API changed"]
+        }
+      }
+    });
+
+    expect(report.passed).toEqual(["ac_unit"]);
+    expect(report.failed).toEqual(["ac_manual", "ac_contract"]);
+    expect(report.constraintViolations).toEqual(["Public API changed"]);
+    expect(report.gapAnalysis?.nextActions).toEqual(expect.arrayContaining([
+      "Satisfy acceptance criterion ac_manual",
+      "Satisfy acceptance criterion ac_contract",
+      "Resolve constraint violation: Public API changed"
+    ]));
+  });
+
+  it("builds deterministic risk reports from diff, quality, governance, and test gaps", () => {
+    const { report, markdown } = buildRiskReport({
+      id: "risk-1",
+      taskId: "task-risk",
+      now: new Date("2026-05-30T00:00:00.000Z"),
+      diff: { filesChanged: 12, insertions: 90, deletions: 45 },
+      qualityRiskLevel: "medium",
+      qualityChecks: [
+        { name: "unit", passed: true, detail: "ok" },
+        { name: "contract", passed: false, detail: "response field changed" }
+      ],
+      governanceFindings: ["secret scan requires review", "diff exceeded policy"],
+      riskSuggestions: [
+        { level: "low", source: "intelligence", description: "Consider docs update", affectedPaths: ["README.md"] },
+        { level: "high", source: "governance", description: "Deployment policy blocked", affectedPaths: ["deploy.yml"] }
+      ],
+      testGaps: ["No integration test for checkout"]
+    });
+
+    expect(report).toEqual({
+      id: "risk-1",
+      taskId: "task-risk",
+      high: [
+        "governance: Deployment policy blocked (deploy.yml)",
+        "governance: diff exceeded policy",
+        "governance: secret scan requires review"
+      ],
+      medium: [
+        "diff: 12 files changed, 90 insertions, 45 deletions",
+        "quality: contract failed - response field changed",
+        "quality: evaluation risk is medium",
+        "test_gap: No integration test for checkout"
+      ],
+      low: ["intelligence: Consider docs update (README.md)"],
+      artifactPath: "docs/titing/task-risk/risk_report.md",
+      createdAt: new Date("2026-05-30T00:00:00.000Z")
+    });
+    expect(markdown).toContain("## High");
+    expect(markdown.indexOf("governance: Deployment policy blocked")).toBeLessThan(markdown.indexOf("## Medium"));
+    expect(markdown).toContain("- quality: contract failed - response field changed");
+  });
+
   it("clamps goal report completion to zero when constraint violations exceed tracked checks", () => {
     const report = buildGoalReport({
       id: "report-1",
@@ -100,6 +201,109 @@ describe("TitingServices", () => {
     });
 
     expect(report.completion).toBe(0);
+  });
+
+  it("parses goal.yaml into a GoalDefinition", () => {
+    const goal = parseGoalYaml(`
+goal:
+  schema_version: 1
+  id: task_001
+  title: Fix order query
+  objective: Orders can be queried reliably
+  acceptance_criteria:
+    - id: ac_001
+      description: Order query returns successfully
+      verification: unit_test
+    - id: ac_002
+      description: Response fields remain compatible
+      verification: contract_check
+  constraints:
+    - Do not modify public API
+  non_goals:
+    - Do not optimize query performance
+  deliverables:
+    - code
+    - goal_report
+  success_definition:
+    - All acceptance criteria pass
+`, "docs/titing/task_001/goal.yaml", new Date("2026-05-30T00:00:00.000Z"));
+
+    expect(goal).toEqual(expect.objectContaining({
+      id: "task_001",
+      taskId: "task_001",
+      title: "Fix order query",
+      objective: "Orders can be queried reliably",
+      artifactPath: "docs/titing/task_001/goal.yaml",
+      acceptanceCriteria: [
+        { id: "ac_001", description: "Order query returns successfully", verification: "unit_test" },
+        { id: "ac_002", description: "Response fields remain compatible", verification: "contract_check" }
+      ],
+      constraints: ["Do not modify public API"],
+      nonGoals: ["Do not optimize query performance"],
+      deliverables: ["code", "goal_report"],
+      successDefinition: ["All acceptance criteria pass"]
+    }));
+  });
+
+  it("rejects goal.yaml with missing acceptance criteria", () => {
+    expect(() => parseGoalYaml(`
+goal:
+  schema_version: 1
+  id: task_001
+  title: Missing criteria
+  objective: Demonstrate validation
+  deliverables:
+    - code
+`, "docs/titing/task_001/goal.yaml")).toThrow("goal.acceptance_criteria must contain at least one criterion");
+  });
+
+  it("rejects goal.yaml with duplicate criterion ids", () => {
+    expect(() => parseGoalYaml(`
+goal:
+  schema_version: 1
+  id: task_001
+  title: Duplicate criteria
+  objective: Demonstrate validation
+  acceptance_criteria:
+    - id: ac_001
+      description: First
+      verification: unit_test
+    - id: ac_001
+      description: Second
+      verification: contract_check
+  deliverables:
+    - code
+`, "docs/titing/task_001/goal.yaml")).toThrow("goal.acceptance_criteria contains duplicate id ac_001");
+  });
+
+  it("rejects goal.yaml with invalid verification values", () => {
+    expect(() => parseGoalYaml(`
+goal:
+  schema_version: 1
+  id: task_001
+  title: Invalid verification
+  objective: Demonstrate validation
+  acceptance_criteria:
+    - id: ac_001
+      description: First
+      verification: smoke_test
+  deliverables:
+    - code
+`, "docs/titing/task_001/goal.yaml")).toThrow("Invalid verification for acceptance criterion ac_001");
+  });
+
+  it("rejects goal.yaml with missing deliverables", () => {
+    expect(() => parseGoalYaml(`
+goal:
+  schema_version: 1
+  id: task_001
+  title: Missing deliverables
+  objective: Demonstrate validation
+  acceptance_criteria:
+    - id: ac_001
+      description: First
+      verification: unit_test
+`, "docs/titing/task_001/goal.yaml")).toThrow("goal.deliverables must contain at least one deliverable");
   });
 
   it("starts PR revisions from the planned Task 5 API body", async () => {
@@ -165,6 +369,788 @@ describe("TitingServices", () => {
       })
     }));
     expect(harness.tasks.get(task.id)?.branch).toBe(task.branch);
+  });
+
+  it("initializes the SDLC workflow phase when creating a manual task", async () => {
+    const harness = createHarness({
+      tasks: [],
+      executions: []
+    });
+
+    const task = await harness.services.createTask({
+      title: "Design the checkout fix",
+      instruction: "Prepare design and goal artifacts",
+      repo: "https://example.com/repo.git"
+    });
+
+    await expect(harness.services.sdlc.getTaskSdlcView(task.id)).resolves.toEqual(expect.objectContaining({
+      currentPhase: expect.objectContaining({
+        taskId: task.id,
+        phase: "RequirementUnderstanding",
+        status: "active",
+        reason: "Task created"
+      })
+    }));
+  });
+
+  it("publishes a workflow phase event when creating a manual task", async () => {
+    const harness = createHarness({
+      tasks: [],
+      executions: []
+    });
+
+    const task = await harness.services.createTask({
+      title: "Prepare checkout SDLC",
+      instruction: "Generate the first SDLC artifacts",
+      repo: "https://example.com/repo.git"
+    });
+
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        traceId: task.traceId,
+        eventType: "workflow.phase_changed",
+        data: expect.objectContaining({
+          schemaVersion: 1,
+          workflowPhase: "RequirementUnderstanding",
+          phaseStatus: "active"
+        })
+      })
+    ]));
+  });
+
+  it("publishes a workflow phase event when approving design and goal", async () => {
+    const task = createTask({ id: "task-design-review", status: "needs_human" });
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "WaitingDesignApproval",
+        status: "waiting"
+      })]
+    });
+
+    await harness.services.sdlc.recordArtifact(task.id, { type: "design" });
+    await harness.services.sdlc.recordArtifact(task.id, { type: "goal" });
+    await harness.services.sdlc.approveDesignGoal(task.id);
+
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        traceId: task.traceId,
+        eventType: "workflow.phase_changed",
+        data: expect.objectContaining({
+          schemaVersion: 1,
+          workflowPhase: "GoalExecution",
+          previousWorkflowPhase: "WaitingDesignApproval",
+          phaseStatus: "active"
+        })
+      })
+    ]));
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        traceId: task.traceId,
+        eventType: "review.approved",
+        data: expect.objectContaining({
+          schemaVersion: 1,
+          workflowPhase: "GoalExecution"
+        })
+      })
+    ]));
+  });
+
+  it("records SDLC artifacts with task-scoped default paths and emits artifact events", async () => {
+    const task = createTask({ id: "task-artifacts", status: "created" });
+    const harness = createHarness({
+      tasks: [task],
+      executions: []
+    });
+
+    const design = await harness.services.sdlc.recordArtifact(task.id, { type: "design" });
+    const goal = await harness.services.sdlc.recordArtifact(task.id, { type: "goal" });
+    const report = await harness.services.sdlc.recordArtifact(task.id, {
+      type: "goal_report",
+      metadata: { completion: 100 }
+    });
+
+    await expect(harness.services.sdlc.getTaskSdlcView(task.id)).resolves.toEqual(expect.objectContaining({
+      artifacts: expect.arrayContaining([
+        expect.objectContaining({ id: design.id, type: "design", path: `docs/titing/${task.id}/design.md` }),
+        expect.objectContaining({ id: goal.id, type: "goal", path: `docs/titing/${task.id}/goal.yaml` }),
+        expect.objectContaining({ id: report.id, type: "goal_report", path: `docs/titing/${task.id}/goal_report.json` })
+      ])
+    }));
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        traceId: task.traceId,
+        eventType: "workflow.artifact_created",
+        data: expect.objectContaining({
+          schemaVersion: 1,
+          workflowArtifactType: "goal_report",
+          artifactPath: `docs/titing/${task.id}/goal_report.json`
+        })
+      })
+    ]));
+  });
+
+  it("records goal reports as artifacts and advances workflow phase from verification", async () => {
+    const task = createTask({ id: "task-goal-report", status: "evaluating" });
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "GoalVerification"
+      })]
+    });
+    harness.setNow(new Date("2026-05-11T00:00:01.000Z"));
+
+    await harness.services.sdlc.recordGoalReport(task.id, {
+      id: "goal-report-1",
+      taskId: task.id,
+      goalId: task.id,
+      completion: 100,
+      passed: ["ac_001"],
+      failed: [],
+      constraintViolations: [],
+      deliverables: { code: "present", goal_report: "present" },
+      gapAnalysis: null,
+      createdAt: new Date("2026-05-30T00:00:00.000Z")
+    });
+
+    await expect(harness.services.sdlc.getTaskSdlcView(task.id)).resolves.toEqual(expect.objectContaining({
+      currentPhase: expect.objectContaining({ phase: "CreatePullRequest" }),
+      artifacts: expect.arrayContaining([
+        expect.objectContaining({
+          type: "goal_report",
+          path: `docs/titing/${task.id}/goal_report.json`,
+          metadata: expect.objectContaining({ goalReportId: "goal-report-1", completion: 100 })
+        })
+      ])
+    }));
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        eventType: "goal.verified",
+        data: expect.objectContaining({
+          schemaVersion: 1,
+          goalId: task.id,
+          completion: 100,
+          satisfied: true
+        })
+      })
+    ]));
+  });
+
+  it("generates a goal report from quality evidence during goal verification", async () => {
+    const task = createTask({ id: "task-quality-goal", status: "queued" });
+    const now = new Date("2026-05-11T00:00:00.000Z");
+    const harness = createHarness({
+      tasks: [task],
+      executions: [createExecutionResult({ sessionId: "codex:s1" })],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "GoalVerification"
+      })],
+      workflowArtifacts: [
+        {
+          id: "goal-artifact",
+          taskId: task.id,
+          repo: task.repo,
+          branch: task.branch,
+          type: "goal",
+          path: `docs/titing/${task.id}/goal.yaml`,
+          schemaVersion: 1,
+          metadata: {
+            goalDefinition: {
+              id: task.id,
+              taskId: task.id,
+              title: "Quality goal",
+              objective: "Quality evidence satisfies the goal",
+              acceptanceCriteria: [
+                { id: "ac_unit", description: "Unit behavior passes", verification: "unit_test" }
+              ],
+              constraints: [],
+              nonGoals: [],
+              deliverables: ["code", "goal_report"],
+              successDefinition: [],
+              artifactPath: `docs/titing/${task.id}/goal.yaml`,
+              createdAt: now,
+              updatedAt: now
+            }
+          },
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: "code-artifact",
+          taskId: task.id,
+          repo: task.repo,
+          branch: task.branch,
+          type: "code",
+          path: "src/index.ts",
+          schemaVersion: 1,
+          metadata: {},
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      qualityResults: [{
+        passed: true,
+        score: 100,
+        riskLevel: "low",
+        checks: [{ name: "unit", passed: true, detail: "ok" }],
+        report: {
+          evidence: {
+            goalCriteria: [
+              { criterionId: "ac_unit", status: "passed", source: "quality", detail: "unit passed" }
+            ]
+          }
+        }
+      }]
+    });
+    harness.setNow(new Date("2026-05-11T00:00:01.000Z"));
+
+    await harness.services.runSchedulerTick();
+
+    await expect(harness.services.sdlc.getTaskSdlcView(task.id)).resolves.toEqual(expect.objectContaining({
+      currentPhase: expect.objectContaining({ phase: "CreatePullRequest" }),
+      artifacts: expect.arrayContaining([
+        expect.objectContaining({
+          type: "goal_report",
+          path: `docs/titing/${task.id}/goal_report.json`,
+          metadata: expect.objectContaining({ completion: 100 })
+        })
+      ])
+    }));
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        eventType: "goal.verified",
+        data: expect.objectContaining({
+          completion: 100,
+          satisfied: true
+        })
+      })
+    ]));
+  });
+
+  it("registers a risk report artifact during goal verification", async () => {
+    const task = createTask({ id: "task-risk-report", status: "queued" });
+    const now = new Date("2026-05-11T00:00:00.000Z");
+    const harness = createHarness({
+      tasks: [task],
+      executions: [createExecutionResult({ sessionId: "codex:s1" })],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "GoalVerification"
+      })],
+      workflowArtifacts: [
+        {
+          id: "goal-artifact",
+          taskId: task.id,
+          repo: task.repo,
+          branch: task.branch,
+          type: "goal",
+          path: `docs/titing/${task.id}/goal.yaml`,
+          schemaVersion: 1,
+          metadata: {
+            goalDefinition: {
+              id: task.id,
+              taskId: task.id,
+              title: "Risk goal",
+              objective: "Generate risk evidence",
+              acceptanceCriteria: [
+                { id: "ac_unit", description: "Unit behavior passes", verification: "unit_test" }
+              ],
+              constraints: [],
+              nonGoals: [],
+              deliverables: ["code", "goal_report"],
+              successDefinition: [],
+              artifactPath: `docs/titing/${task.id}/goal.yaml`,
+              createdAt: now,
+              updatedAt: now
+            }
+          },
+          createdAt: now,
+          updatedAt: now
+        },
+        {
+          id: "code-artifact",
+          taskId: task.id,
+          repo: task.repo,
+          branch: task.branch,
+          type: "code",
+          path: "src/index.ts",
+          schemaVersion: 1,
+          metadata: {},
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      qualityResults: [{
+        passed: true,
+        score: 100,
+        riskLevel: "medium",
+        checks: [{ name: "contract", passed: false, detail: "response field changed" }],
+        report: {
+          diff: { filesChanged: 2, insertions: 10, deletions: 1 },
+          evidence: {
+            goalCriteria: [
+              { criterionId: "ac_unit", status: "passed", source: "quality", detail: "unit passed" }
+            ]
+          },
+          governance: [{
+            findings: ["requires release owner approval"]
+          }],
+          testGaps: ["Missing smoke test"]
+        }
+      }]
+    });
+    harness.setNow(new Date("2026-05-11T00:00:01.000Z"));
+
+    await harness.services.runSchedulerTick();
+
+    await expect(harness.services.sdlc.getTaskSdlcView(task.id)).resolves.toEqual(expect.objectContaining({
+      artifacts: expect.arrayContaining([
+        expect.objectContaining({
+          type: "risk_report",
+          path: `docs/titing/${task.id}/risk_report.md`,
+          metadata: expect.objectContaining({
+            riskReportId: expect.any(String),
+            summary: { high: 0, medium: 5, low: 0 }
+          })
+        })
+      ])
+    }));
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        eventType: "risk.reported",
+        data: expect.objectContaining({
+          schemaVersion: 1,
+          workflowPhase: "CreatePullRequest",
+          summary: { high: 0, medium: 5, low: 0 }
+        })
+      })
+    ]));
+  });
+
+  it("creates a pull request from completed goal and risk reports", async () => {
+    const task = createTask({ id: "task-pr-create", status: "evaluating" });
+    const now = new Date("2026-05-11T00:00:00.000Z");
+    const pullRequestCalls: Array<{ title: string; body: string; sourceBranch: string; targetBranch: string }> = [];
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "CreatePullRequest"
+      })],
+      workflowArtifacts: [
+        createWorkflowArtifact({ id: "goal-report-artifact", task, type: "goal_report", path: `docs/titing/${task.id}/goal_report.json`, metadata: { goalReportId: "goal-report-1", completion: 100, failed: [] } }),
+        createWorkflowArtifact({ id: "risk-report-artifact", task, type: "risk_report", path: `docs/titing/${task.id}/risk_report.md`, metadata: { riskReportId: "risk-1", summary: { high: 1, medium: 2, low: 3 }, markdown: "# Risk" } })
+      ],
+      pullRequestPlatform: {
+        id: "github-platform",
+        kind: "platform",
+        priority: 100,
+        capabilities: ["pull-request"],
+        health: async () => ({ healthy: true, message: "ok" }),
+        createPullRequest: async (input) => {
+          pullRequestCalls.push(input);
+          return { url: "https://example.com/pull/1", provider: "github" };
+        },
+        updatePullRequest: async () => undefined,
+        syncFeedback: async () => []
+      }
+    });
+    harness.setNow(new Date("2026-05-11T00:00:01.000Z"));
+
+    await harness.services.sdlc.createOrUpdatePullRequest(task.id);
+
+    expect(pullRequestCalls).toEqual([
+      expect.objectContaining({
+        title: task.title,
+        sourceBranch: task.branch,
+        targetBranch: "main",
+        body: expect.stringContaining("Goal completion: 100%")
+      })
+    ]);
+    await expect(harness.services.sdlc.getTaskSdlcView(task.id)).resolves.toEqual(expect.objectContaining({
+      currentPhase: expect.objectContaining({ phase: "WaitingPRReview" }),
+      pullRequest: expect.objectContaining({
+        provider: "github",
+        url: "https://example.com/pull/1",
+        sourceBranch: task.branch,
+        targetBranch: "main",
+        status: "waiting_review",
+        goalCompletion: 100,
+        riskSummary: { high: 1, medium: 2, low: 3 }
+      }),
+      artifacts: expect.arrayContaining([
+        expect.objectContaining({
+          type: "pr_description",
+          path: `docs/titing/${task.id}/pr.md`,
+          metadata: expect.objectContaining({ pullRequestUrl: "https://example.com/pull/1" })
+        })
+      ])
+    }));
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ taskId: task.id, eventType: "pr.created" }),
+      expect.objectContaining({
+        taskId: task.id,
+        eventType: "workflow.phase_changed",
+        data: expect.objectContaining({ workflowPhase: "WaitingPRReview" })
+      })
+    ]));
+    expect(now).toBeInstanceOf(Date);
+  });
+
+  it("completes PR revision verification with bounded artifacts and PR update", async () => {
+    const task = createTask({ id: "task-pr-revision-complete", status: "evaluating" });
+    const revision = createPrRevision({
+      id: "revision-complete",
+      taskId: task.id,
+      pullRequestId: "pr-revision"
+    });
+    const updateCalls: Array<{ pullRequestUrl: string; body: string }> = [];
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "GoalVerificationAfterRevision"
+      })],
+      workflowArtifacts: [
+        createWorkflowArtifact({ id: "goal-artifact", task, type: "goal", path: `docs/titing/${task.id}/goal.yaml` }),
+        createWorkflowArtifact({ id: "goal-report-artifact", task, type: "goal_report", path: `docs/titing/${task.id}/goal_report.json`, metadata: { goalReportId: "goal-report-1", completion: 100, failed: [] } }),
+        createWorkflowArtifact({ id: "risk-report-artifact", task, type: "risk_report", path: `docs/titing/${task.id}/risk_report.md`, metadata: { riskReportId: "risk-1", summary: { high: 0, medium: 1, low: 0 }, markdown: "# Risk" } }),
+        createWorkflowArtifact({ id: "pr-description-artifact", task, type: "pr_description", path: `docs/titing/${task.id}/pr.md`, metadata: { pullRequestUrl: "https://example.com/pr/revision" } })
+      ],
+      pullRequests: [createPullRequest({
+        id: "pr-revision",
+        taskId: task.id,
+        url: "https://example.com/pr/revision",
+        riskSummary: { high: 0, medium: 1, low: 0 }
+      })],
+      prRevisions: [revision],
+      pullRequestPlatform: {
+        id: "github-platform",
+        kind: "platform",
+        priority: 100,
+        capabilities: ["pull-request"],
+        health: async () => ({ healthy: true, message: "ok" }),
+        createPullRequest: async () => ({ url: "https://example.com/unused", provider: "github" }),
+        updatePullRequest: async (input) => {
+          updateCalls.push(input);
+        },
+        syncFeedback: async () => []
+      }
+    });
+    harness.setNow(new Date("2026-05-11T00:00:01.000Z"));
+
+    await harness.services.sdlc.completePrRevisionVerification(task.id, {
+      revisionId: revision.id,
+      pullRequestId: "pr-revision",
+      originalGoalArtifactPath: `docs/titing/${task.id}/goal.yaml`,
+      originalGoalReport: createGoalReport(task.id, "original-goal-report"),
+      revisionGoalReport: createGoalReport(task.id, "revision-goal-report"),
+      riskReport: {
+        id: "risk-after-revision",
+        taskId: task.id,
+        high: [],
+        medium: ["quality: updated tests"],
+        low: [],
+        artifactPath: `docs/titing/${task.id}/risk_report.md`,
+        createdAt: new Date("2026-05-11T00:00:01.000Z")
+      },
+      riskMarkdown: "# Risk after revision"
+    });
+
+    expect(updateCalls).toEqual([
+      expect.objectContaining({
+        pullRequestUrl: "https://example.com/pr/revision",
+        body: expect.stringContaining("revision-goal-report")
+      })
+    ]);
+    await expect(harness.services.sdlc.getTaskSdlcView(task.id)).resolves.toEqual(expect.objectContaining({
+      currentPhase: expect.objectContaining({ phase: "WaitingPRReview" }),
+      revisions: [expect.objectContaining({ id: revision.id, status: "completed" })],
+      artifacts: expect.arrayContaining([
+        expect.objectContaining({
+          type: "revision_report",
+          path: `docs/titing/${task.id}/revisions/revision_report_${revision.id}.json`,
+          metadata: expect.objectContaining({
+            revisionId: revision.id,
+            originalGoalReportId: "original-goal-report",
+            revisionGoalReportId: "revision-goal-report"
+          })
+        }),
+        expect.objectContaining({
+          type: "goal_report",
+          metadata: expect.objectContaining({ goalReportId: "revision-goal-report", completion: 100 })
+        }),
+        expect.objectContaining({
+          type: "risk_report",
+          metadata: expect.objectContaining({ riskReportId: "risk-after-revision" })
+        }),
+        expect.objectContaining({
+          type: "pr_description",
+          metadata: expect.objectContaining({ pullRequestUrl: "https://example.com/pr/revision" })
+        })
+      ])
+    }));
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        eventType: "revision.verified",
+        data: expect.objectContaining({
+          schemaVersion: 1,
+          revisionId: revision.id,
+          workflowPhase: "WaitingPRReview"
+        })
+      })
+    ]));
+  });
+
+  it("blocks PR revision completion when the goal artifact path changed", async () => {
+    const task = createTask({ id: "task-pr-revision-goal-changed", status: "evaluating" });
+    const revision = createPrRevision({
+      id: "revision-goal-changed",
+      taskId: task.id,
+      pullRequestId: "pr-goal-changed"
+    });
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "GoalVerificationAfterRevision"
+      })],
+      workflowArtifacts: [
+        createWorkflowArtifact({ id: "goal-artifact", task, type: "goal", path: `docs/titing/${task.id}/changed-goal.yaml` })
+      ],
+      pullRequests: [createPullRequest({ id: "pr-goal-changed", taskId: task.id })],
+      prRevisions: [revision]
+    });
+
+    await expect(harness.services.sdlc.completePrRevisionVerification(task.id, {
+      revisionId: revision.id,
+      pullRequestId: "pr-goal-changed",
+      originalGoalArtifactPath: `docs/titing/${task.id}/goal.yaml`,
+      originalGoalReport: createGoalReport(task.id, "original-goal-report"),
+      revisionGoalReport: createGoalReport(task.id, "revision-goal-report"),
+      riskReport: {
+        id: "risk-after-revision",
+        taskId: task.id,
+        high: [],
+        medium: [],
+        low: [],
+        artifactPath: `docs/titing/${task.id}/risk_report.md`,
+        createdAt: new Date("2026-05-11T00:00:01.000Z")
+      },
+      riskMarkdown: "# Risk"
+    })).rejects.toThrow("PR revision cannot change original goal artifact path");
+  });
+
+  it("persists release review decisions and exposes the latest review in the SDLC view", async () => {
+    const task = createTask({ id: "task-release-review", status: "needs_human" });
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "WaitingReleaseApproval",
+        status: "waiting"
+      })],
+      pullRequests: [createPullRequest({ id: "pr-release", taskId: task.id })]
+    });
+    harness.setNow(new Date("2026-05-11T00:00:01.000Z"));
+
+    await harness.services.sdlc.approveRelease(task.id, "release owner approved");
+
+    await expect(harness.services.sdlc.getTaskSdlcView(task.id)).resolves.toEqual(expect.objectContaining({
+      currentPhase: expect.objectContaining({ phase: "Done" }),
+      releaseReview: expect.objectContaining({
+        taskId: task.id,
+        pullRequestId: "pr-release",
+        decision: "approved",
+        reason: "release owner approved"
+      })
+    }));
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        eventType: "release.approved",
+        data: expect.objectContaining({
+          schemaVersion: 1,
+          workflowPhase: "Done",
+          decision: "approved"
+        })
+      })
+    ]));
+  });
+
+  it("emits SDLC review, revision, release request, and PR feedback events", async () => {
+    const designTask = createTask({ id: "task-event-design", status: "needs_human" });
+    const approvalTask = createTask({ id: "task-event-approval", status: "needs_human" });
+    const revisionTask = createTask({ id: "task-event-revision", status: "needs_human" });
+    const prTask = createTask({ id: "task-event-pr", status: "needs_human" });
+    const feedbackCalls: string[] = [];
+    const designHarness = createHarness({
+      tasks: [designTask],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: designTask.id,
+        phase: "WaitingDesignApproval",
+        status: "waiting"
+      })]
+    });
+    const approvalHarness = createHarness({
+      tasks: [approvalTask],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: approvalTask.id,
+        phase: "WaitingDesignApproval",
+        status: "waiting"
+      })],
+      workflowArtifacts: [
+        createWorkflowArtifact({ id: "design-artifact", task: approvalTask, type: "design", path: `docs/titing/${approvalTask.id}/design.md` }),
+        createWorkflowArtifact({ id: "goal-artifact", task: approvalTask, type: "goal", path: `docs/titing/${approvalTask.id}/goal.yaml` })
+      ]
+    });
+    const revisionHarness = createHarness({
+      tasks: [revisionTask],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: revisionTask.id,
+        phase: "WaitingPRReview",
+        status: "waiting"
+      })],
+      pullRequests: [createPullRequest({ id: "pr-revision-events", taskId: revisionTask.id, url: "https://example.com/pr/revision-events" })]
+    });
+    const prHarness = createHarness({
+      tasks: [prTask],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: prTask.id,
+        phase: "WaitingPRReview",
+        status: "waiting"
+      })],
+      pullRequests: [createPullRequest({ id: "pr-events", taskId: prTask.id, url: "https://example.com/pr/events" })],
+      pullRequestPlatform: {
+        id: "github-platform",
+        kind: "platform",
+        priority: 100,
+        capabilities: ["pull-request"],
+        health: async () => ({ healthy: true, message: "ok" }),
+        createPullRequest: async () => ({ url: "https://example.com/unused", provider: "github" }),
+        updatePullRequest: async () => undefined,
+        syncFeedback: async (pullRequestUrl) => {
+          feedbackCalls.push(pullRequestUrl);
+          return [{ id: "fb-1", source: "reviewer_comment", body: "Please add coverage", required: true, createdAt: new Date("2026-05-11T00:00:00.000Z") }];
+        }
+      }
+    });
+
+    await designHarness.services.sdlc.requestDesignRevision(designTask.id, "needs changes");
+    await approvalHarness.services.sdlc.approveDesignGoal(approvalTask.id);
+    await revisionHarness.services.sdlc.startPrRevision(revisionTask.id, { pullRequestId: "pr-revision-events" });
+    await prHarness.services.sdlc.syncPullRequestFeedback(prTask.id);
+    await prHarness.services.sdlc.requestReleaseReview(prTask.id);
+
+    expect(feedbackCalls).toEqual(["https://example.com/pr/events"]);
+    expect([...designHarness.events, ...approvalHarness.events, ...revisionHarness.events, ...prHarness.events]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ taskId: designTask.id, eventType: "review.changes_requested", data: expect.objectContaining({ schemaVersion: 1, workflowPhase: "DesignRevision" }) }),
+      expect.objectContaining({ taskId: approvalTask.id, eventType: "review.approved", data: expect.objectContaining({ schemaVersion: 1, workflowPhase: "GoalExecution" }) }),
+      expect.objectContaining({ taskId: revisionTask.id, eventType: "revision.created", data: expect.objectContaining({ schemaVersion: 1, workflowPhase: "PRRevision", pullRequestId: "pr-revision-events" }) }),
+      expect.objectContaining({ taskId: prTask.id, eventType: "pr.feedback_synced", data: expect.objectContaining({ schemaVersion: 1, workflowPhase: "WaitingPRReview", feedbackCount: 1 }) }),
+      expect.objectContaining({ taskId: prTask.id, eventType: "release.review_requested", data: expect.objectContaining({ schemaVersion: 1, workflowPhase: "WaitingReleaseApproval" }) })
+    ]));
+  });
+
+  it("requests design and goal approval when both artifacts are present", async () => {
+    const task = createTask({ id: "task-design-gate", status: "running" });
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "GoalDefinition"
+      })]
+    });
+    harness.setNow(new Date("2026-05-11T00:00:01.000Z"));
+
+    await harness.services.sdlc.recordArtifact(task.id, { type: "design" });
+    await harness.services.sdlc.recordArtifact(task.id, { type: "goal" });
+
+    await harness.services.sdlc.requestDesignGoalApproval(task.id);
+
+    await expect(harness.services.sdlc.getTaskSdlcView(task.id)).resolves.toEqual(expect.objectContaining({
+      currentPhase: expect.objectContaining({
+        phase: "WaitingDesignApproval",
+        status: "waiting"
+      })
+    }));
+    expect(harness.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        taskId: task.id,
+        eventType: "review.requested",
+        data: expect.objectContaining({
+          schemaVersion: 1,
+          requestType: "design_goal_approval",
+          workflowPhase: "WaitingDesignApproval"
+        })
+      })
+    ]));
+    expect(harness.humanReviews.get(task.id)).toEqual(expect.objectContaining({
+      taskId: task.id,
+      requestType: "design_goal_approval",
+      reason: "Design and goal ready for approval",
+      status: "pending"
+    }));
+  });
+
+  it("rejects design approval when required artifacts are missing", async () => {
+    const task = createTask({ id: "task-missing-design", status: "needs_human" });
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "WaitingDesignApproval",
+        status: "waiting"
+      })]
+    });
+
+    await harness.services.sdlc.recordArtifact(task.id, { type: "goal" });
+
+    await expect(harness.services.sdlc.approveDesignGoal(task.id)).rejects.toThrow(
+      "Missing required workflow artifacts: design"
+    );
+  });
+
+  it("rejects design approval outside the waiting approval phase", async () => {
+    const task = createTask({ id: "task-not-waiting-design", status: "running" });
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      workflowPhases: [createWorkflowPhase({
+        taskId: task.id,
+        phase: "GoalDefinition"
+      })]
+    });
+
+    await harness.services.sdlc.recordArtifact(task.id, { type: "design" });
+    await harness.services.sdlc.recordArtifact(task.id, { type: "goal" });
+
+    await expect(harness.services.sdlc.approveDesignGoal(task.id)).rejects.toThrow(
+      "Design and goal approval requires WaitingDesignApproval phase"
+    );
   });
 
   it("preserves an explicit branch after trimming surrounding whitespace", async () => {
@@ -1347,6 +2333,65 @@ describe("TitingServices", () => {
     expect(harness.transitions.filter((item) => item.to === "running")).toHaveLength(2);
   });
 
+  it("keeps idle local placeholder agents online by refreshing heartbeat", async () => {
+    const harness = createHarness({
+      tasks: [],
+      executions: [],
+      agent: createAgent({
+        id: "cursor-agent-1",
+        labels: ["local"],
+        status: "idle",
+        lastHeartbeatAt: new Date("2026-05-10T23:00:00.000Z")
+      }),
+      agentOfflineTimeoutMs: 60_000
+    });
+
+    await harness.services.runSchedulerTick();
+
+    expect(harness.agent.status).toBe("idle");
+    expect(harness.agent.lastHeartbeatAt.toISOString()).toBe("2026-05-11T00:00:00.000Z");
+  });
+
+  it("revives offline local placeholder agents without tasks", async () => {
+    const harness = createHarness({
+      tasks: [],
+      executions: [],
+      agent: createAgent({
+        id: "cursor-agent-1",
+        labels: ["local"],
+        status: "offline",
+        lastHeartbeatAt: new Date("2026-05-10T23:00:00.000Z")
+      }),
+      agentOfflineTimeoutMs: 60_000
+    });
+
+    await harness.services.runSchedulerTick();
+
+    expect(harness.agent.status).toBe("idle");
+    expect(harness.agent.lastHeartbeatAt.toISOString()).toBe("2026-05-11T00:00:00.000Z");
+  });
+
+  it("still marks stale busy local placeholder agents offline and re-queues tasks", async () => {
+    const task = createTask({ id: "task-local-busy", status: "running" });
+    const harness = createHarness({
+      tasks: [task],
+      executions: [],
+      agent: createAgent({
+        id: "cursor-agent-1",
+        labels: ["local"],
+        status: "busy",
+        taskId: task.id,
+        lastHeartbeatAt: new Date("2026-05-10T23:00:00.000Z")
+      }),
+      agentOfflineTimeoutMs: 60_000
+    });
+
+    await harness.services.runSchedulerTick();
+
+    expect(harness.tasks.get("task-local-busy")?.status).toBe("queued");
+    expect(harness.agent.status).toBe("offline");
+  });
+
   it("marks all stale agents offline and only re-queues their running tasks", async () => {
     const runningTask = createTask({ id: "task-20", status: "running" });
     const queuedTask = createTask({ id: "task-21", status: "queued" });
@@ -1412,7 +2457,12 @@ function createHarness(input: {
   enableNeedsHumanLoop?: boolean;
   governancePlugin?: ObservabilityGovernancePlugin;
   workflowPhases?: WorkflowPhaseRecord[];
+  workflowArtifacts?: WorkflowArtifact[];
+  humanReviews?: HumanReview[];
   pullRequests?: PullRequestRecord[];
+  prRevisions?: PRRevisionRecord[];
+  pullRequestPlatform?: PullRequestPlatformPlugin;
+  releaseReviews?: ReleaseReviewRecord[];
 }) {
   let now = new Date("2026-05-11T00:00:00.000Z");
   const tasks = new Map(input.tasks.map((task) => [task.id, cloneExistingTask(task)]));
@@ -1422,9 +2472,12 @@ function createHarness(input: {
   const evalResults: EvalResult[] = [];
   const repairGoals = new Map<string, RepairGoal>();
   const workflowPhases = new Map((input.workflowPhases ?? []).map((record) => [record.id, record]));
-  const workflowArtifacts = new Map<string, WorkflowArtifact>();
+  const currentWorkflowPhaseIds = new Map((input.workflowPhases ?? []).map((record) => [record.taskId, record.id]));
+  const workflowArtifacts = new Map((input.workflowArtifacts ?? []).map((record) => [record.id, record]));
+  const humanReviews = new Map((input.humanReviews ?? []).map((record) => [record.taskId, record]));
   const pullRequests = new Map((input.pullRequests ?? []).map((record) => [record.id, record]));
-  const prRevisions = new Map<string, PRRevisionRecord>();
+  const prRevisions = new Map((input.prRevisions ?? []).map((record) => [record.id, record]));
+  const releaseReviews = new Map((input.releaseReviews ?? []).map((record) => [record.taskId, record]));
   const pluginConfigs = new Map<string, import("@titing/plugin-api").PluginConfig>();
   const events: Array<{
     id: string;
@@ -1480,10 +2533,12 @@ function createHarness(input: {
     workflowPhases: {
       upsert: async (record) => {
         workflowPhases.set(record.id, record);
+        currentWorkflowPhaseIds.set(record.taskId, record.id);
       },
-      findCurrentByTaskId: async (taskId) => [...workflowPhases.values()]
-        .filter((item) => item.taskId === taskId)
-        .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())[0] ?? null,
+      findCurrentByTaskId: async (taskId) => {
+        const currentId = currentWorkflowPhaseIds.get(taskId);
+        return currentId ? workflowPhases.get(currentId) ?? null : null;
+      },
       listByTaskId: async (taskId) => [...workflowPhases.values()]
         .filter((item) => item.taskId === taskId)
         .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime())
@@ -1507,6 +2562,22 @@ function createHarness(input: {
       findByPullRequestId: async (pullRequestId) => [...prRevisions.values()]
         .filter((item) => item.pullRequestId === pullRequestId)
         .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime())
+    },
+    releaseReviews: {
+      upsert: async (record) => {
+        releaseReviews.set(record.taskId, record);
+      },
+      findLatestByTaskId: async (taskId) => releaseReviews.get(taskId) ?? null
+    },
+    humanReviews: {
+      create: async (review) => {
+        humanReviews.set(review.taskId, review);
+      },
+      save: async (review) => {
+        humanReviews.set(review.taskId, review);
+      },
+      getLatestByTask: async (taskId) => humanReviews.get(taskId) ?? null,
+      listByTask: async (taskId) => [...humanReviews.values()].filter((item) => item.taskId === taskId)
     },
     pluginConfigs: {
       list: async () => [...pluginConfigs.values()],
@@ -1534,6 +2605,7 @@ function createHarness(input: {
       createTaskIntegrationPlugin(input.pulledTasks ?? [], input.humanReplies ?? [], reportedResults, reportedNeedsHuman),
       environmentPlugin,
       executionPlugin,
+      ...(input.pullRequestPlatform ? [input.pullRequestPlatform] : []),
       ...(input.qualityEnabled === false ? [] : [qualityPlugin]),
       ...(input.governancePlugin ? [input.governancePlugin] : [])
     ] as RuntimePlugin[]),
@@ -1560,6 +2632,8 @@ function createHarness(input: {
     logs,
     evalResults,
     repairGoals,
+    humanReviews,
+    releaseReviews,
     events,
     environmentPlugin,
     executionPlugin,
@@ -1860,6 +2934,43 @@ function createWorkflowPhase(input: Partial<WorkflowPhaseRecord> & { taskId: str
   };
 }
 
+function createWorkflowArtifact(input: {
+  id: string;
+  task: TitingTask;
+  type: WorkflowArtifact["type"];
+  path: string;
+  metadata?: Record<string, unknown>;
+}): WorkflowArtifact {
+  const now = new Date("2026-05-11T00:00:00.000Z");
+  return {
+    id: input.id,
+    taskId: input.task.id,
+    repo: input.task.repo,
+    branch: input.task.branch,
+    type: input.type,
+    path: input.path,
+    schemaVersion: 1,
+    metadata: input.metadata ?? {},
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+function createGoalReport(taskId: string, id: string): GoalReport {
+  return {
+    id,
+    taskId,
+    goalId: taskId,
+    completion: 100,
+    passed: ["ac_unit"],
+    failed: [],
+    constraintViolations: [],
+    deliverables: { code: "present", goal_report: "present" },
+    gapAnalysis: null,
+    createdAt: new Date("2026-05-11T00:00:00.000Z")
+  };
+}
+
 function createPullRequest(input: Partial<PullRequestRecord> & { id: string; taskId: string }): PullRequestRecord {
   const now = new Date("2026-05-11T00:00:00.000Z");
   return {
@@ -1873,6 +2984,28 @@ function createPullRequest(input: Partial<PullRequestRecord> & { id: string; tas
     goalCompletion: input.goalCompletion ?? 100,
     riskSummary: input.riskSummary ?? { high: 0, medium: 0, low: 0 },
     lastSyncedAt: input.lastSyncedAt ?? null,
+    createdAt: input.createdAt ?? now,
+    updatedAt: input.updatedAt ?? now
+  };
+}
+
+function createPrRevision(input: Partial<PRRevisionRecord> & { id: string; taskId: string; pullRequestId: string }): PRRevisionRecord {
+  const now = new Date("2026-05-11T00:00:00.000Z");
+  return {
+    id: input.id,
+    taskId: input.taskId,
+    pullRequestId: input.pullRequestId,
+    source: input.source ?? "task_board_comment",
+    status: input.status ?? "pending",
+    feedback: input.feedback ?? ["Please address review feedback"],
+    requiredChanges: input.requiredChanges ?? [{ type: "code", instruction: "Address review feedback" }],
+    constraints: input.constraints ?? [
+      "Do not modify original goal.yaml",
+      "Do not expand task scope",
+      "Do not open a new PR",
+      "Only address reviewer feedback"
+    ],
+    artifactPath: input.artifactPath ?? `docs/titing/${input.taskId}/pr-revision.yaml`,
     createdAt: input.createdAt ?? now,
     updatedAt: input.updatedAt ?? now
   };

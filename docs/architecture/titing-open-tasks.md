@@ -1,10 +1,13 @@
 # Titing 未完成任务清单
 
-更新日期：2026-05-13
+更新日期：2026-05-31
 
 本文档基于当前仓库的实际落地结果整理，仅列出**未完成**或**仅有骨架**的任务，作为后续实现清单。  
 当前已完成的范围：Fastify 宿主、纯 TypeScript Core、基础状态机、SQL migration runner、SQLite repository、基础 API、SSE、最小控制台。
 本文档同时补充与目标设计 [titing-architecture-description.md](./titing-architecture-description.md) 不一致、尚待补齐的任务。
+
+Titing 2.0 Goal-Driven SDLC 的剩余实现任务已按可执行计划完成：
+[titing-2-goal-driven-sdlc-remaining-tasks.md](./titing-2-goal-driven-sdlc-remaining-tasks.md)。
 
 ## 使用说明
 
@@ -219,12 +222,12 @@
 
 以下事项明确作为后续工作或非目标处理，不属于当前 Goal-Driven SDLC 控制台与核心闭环的交付范围：
 
-- [ ] 组织级权限平台：当前只保留身份、权限和审计模型边界，完整组织级权限产品化留到后续阶段。
-- [ ] 强多租户隔离：当前不承诺租户级数据、执行环境和密钥隔离，后续需要单独设计安全边界。
-- [ ] 多 PR 发布编排：当前 SDLC 视图以单 task 关联单当前 PR 为主，多 PR / 多 release train 编排留作后续能力。
-- [ ] 跨仓库事务：当前跨 repo 任务可通过任务和产物索引表达，但不提供跨仓库原子提交、回滚或一致性事务。
-- [ ] 自动合并：当前 release review 只表达审核结论，不自动执行 merge、tag、release 或部署动作。
-- [ ] 替代人工 PR Review：当前系统记录和执行 PR 反馈闭环，不替代人类 reviewer 的最终判断。
+- 组织级权限平台：当前只保留身份、权限和审计模型边界，完整组织级权限产品化留到后续阶段。
+- 强多租户隔离：当前不承诺租户级数据、执行环境和密钥隔离，后续需要单独设计安全边界。
+- 多 PR 发布编排：当前 SDLC 视图以单 task 关联单当前 PR 为主，多 PR / 多 release train 编排留作后续能力。
+- 跨仓库事务：当前跨 repo 任务可通过任务和产物索引表达，但不提供跨仓库原子提交、回滚或一致性事务。
+- 自动合并：当前 release review 只表达审核结论，不自动执行 merge、tag、release 或部署动作。
+- 替代人工 PR Review：当前系统记录和执行 PR 反馈闭环，不替代人类 reviewer 的最终判断。
 
 ### 16. 旧代码清理
 

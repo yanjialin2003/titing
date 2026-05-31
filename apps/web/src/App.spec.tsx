@@ -78,6 +78,27 @@ describe("App", () => {
           ]
         });
       }
+      if (url.endsWith("/ops-view")) {
+        return jsonResponse({
+          sdlc: {
+            workflowPhaseCounts: {
+              WaitingDesignApproval: 1,
+              WaitingPRReview: 2,
+              WaitingReleaseApproval: 3,
+              Rejected: 1,
+              ReleaseDeferred: 1
+            },
+            waitingReviewCounts: {
+              WaitingDesignApproval: 1,
+              WaitingPRReview: 2,
+              WaitingReleaseApproval: 3,
+              Rejected: 1,
+              ReleaseDeferred: 1
+            },
+            staleSdlcWarnings: [{ taskId: "task-2", phase: "WaitingPRReview", reason: "old" }]
+          }
+        });
+      }
       if (url.endsWith("/tasks")) {
         return jsonResponse([
           {
@@ -326,9 +347,26 @@ describe("App", () => {
       if (url.endsWith("/tasks/task-1/sdlc")) {
         return jsonResponse({
           currentPhase: { phase: "WaitingDesignApproval", status: "waiting" },
-          artifacts: [],
-          pullRequest: null,
-          revisions: []
+          artifacts: [
+            { type: "design", path: "docs/titing/task-1/design.md" },
+            { type: "goal", path: "docs/titing/task-1/goal.yaml" },
+            { type: "goal_report", path: "docs/titing/task-1/goal_report.json", metadata: { completion: 80, failed: ["ac_api"] } },
+            { type: "risk_report", path: "docs/titing/task-1/risk_report.md", metadata: { summary: { high: 1, medium: 2, low: 0 } } }
+          ],
+          artifactsByType: {
+            design: [{ type: "design", path: "docs/titing/task-1/design.md" }],
+            goal: [{ type: "goal", path: "docs/titing/task-1/goal.yaml" }],
+            goal_report: [{ type: "goal_report", path: "docs/titing/task-1/goal_report.json", metadata: { completion: 80, failed: ["ac_api"] } }],
+            risk_report: [{ type: "risk_report", path: "docs/titing/task-1/risk_report.md", metadata: { summary: { high: 1, medium: 2, low: 0 } } }]
+          },
+          pullRequest: { id: "pr-1", status: "changes_requested", url: "https://example.com/pr/1" },
+          revisions: [{ id: "rev-1", pullRequestId: "pr-1" }],
+          releaseReview: { decision: "deferred", reason: "waiting for release window" },
+          pendingHumanReview: { requestType: "design_goal_approval", reason: "review needed", status: "pending" },
+          latestReports: {
+            goalReport: { type: "goal_report", path: "docs/titing/task-1/goal_report.json", metadata: { completion: 80, failed: ["ac_api"] } },
+            riskReport: { type: "risk_report", path: "docs/titing/task-1/risk_report.md", metadata: { summary: { high: 1, medium: 2, low: 0 } } }
+          }
         });
       }
       if (url.endsWith("/tasks/task-2/sdlc")) {
@@ -401,6 +439,12 @@ describe("App", () => {
     expect(screen.getByText("Goal Execution")).not.toBeNull();
     expect(screen.getByText("PR Review")).not.toBeNull();
     expect(screen.getByText("Release Review")).not.toBeNull();
+    expect(screen.getByText("docs/titing/task-1/design.md")).not.toBeNull();
+    expect(screen.getByText("80%")).not.toBeNull();
+    expect(screen.getByText("https://example.com/pr/1")).not.toBeNull();
+    expect(screen.getByText("Risk high 1 · medium 2 · low 0")).not.toBeNull();
+    expect(screen.getByText("Revisions 1")).not.toBeNull();
+    expect(screen.getByText("deferred")).not.toBeNull();
   });
 
   it("keeps task details visible when the SDLC view fails to load", async () => {
@@ -426,7 +470,7 @@ describe("App", () => {
 
     expect(await screen.findByText("timed out")).not.toBeNull();
     expect(screen.getByText("Design Review")).not.toBeNull();
-    expect(screen.getByText("Not started")).not.toBeNull();
+    expect(screen.getAllByText("Not started").length).toBeGreaterThan(0);
     expect(screen.getByText("No PR")).not.toBeNull();
     expect(screen.getByText("Not ready")).not.toBeNull();
     expect(screen.queryByText("Request failed: 503")).toBeNull();
@@ -571,6 +615,15 @@ describe("App", () => {
           recentAbnormalTasks: []
         });
       }
+      if (url.endsWith("/ops-view")) {
+        return jsonResponse({
+          sdlc: {
+            workflowPhaseCounts: {},
+            waitingReviewCounts: {},
+            staleSdlcWarnings: []
+          }
+        });
+      }
       if (url.endsWith("/tasks")) {
         return jsonResponse([]);
       }
@@ -648,6 +701,15 @@ describe("App", () => {
           eventTypeRanking: [],
           recentWatchedEvents: [],
           recentAbnormalTasks: []
+        });
+      }
+      if (url.endsWith("/ops-view")) {
+        return jsonResponse({
+          sdlc: {
+            workflowPhaseCounts: {},
+            waitingReviewCounts: {},
+            staleSdlcWarnings: []
+          }
         });
       }
       if (url.endsWith("/tasks")) {
@@ -735,6 +797,11 @@ describe("App", () => {
 
     await screen.findByText("Global Event / Ops");
     expect(screen.getAllByText("execution / retry_scheduled").length).toBeGreaterThan(0);
+    expect(screen.getByText("Waiting Design")).not.toBeNull();
+    expect(screen.getByText("Waiting PR")).not.toBeNull();
+    expect(screen.getByText("Waiting Release")).not.toBeNull();
+    expect(screen.getByText("Blocked SDLC")).not.toBeNull();
+    expect(screen.getByText("stale 1")).not.toBeNull();
     expect(screen.getByText("Recent Abnormal Tasks")).not.toBeNull();
     expect(screen.getByText(/Execution failure blocked task/i)).not.toBeNull();
     expect(screen.getByText("Global Watched Feed")).not.toBeNull();
@@ -852,6 +919,15 @@ describe("App", () => {
           eventTypeRanking: [],
           recentWatchedEvents: [],
           recentAbnormalTasks: []
+        });
+      }
+      if (url.endsWith("/ops-view")) {
+        return jsonResponse({
+          sdlc: {
+            workflowPhaseCounts: {},
+            waitingReviewCounts: {},
+            staleSdlcWarnings: []
+          }
         });
       }
       if (url.endsWith("/tasks")) {

@@ -4,6 +4,7 @@ import {
   PgPluginConfigRepository,
   PgPrRevisionRepository,
   PgPullRequestRepository,
+  PgReleaseReviewRepository,
   PgRepairGoalRepository,
   PgTaskRepository,
   PgWorkflowArtifactRepository,
@@ -15,6 +16,7 @@ import {
   PluginConfig,
   PullRequestRecord,
   PRRevisionRecord,
+  ReleaseReviewRecord,
   RepairGoal,
   TitingTask,
   WorkflowArtifact,
@@ -72,11 +74,21 @@ describe("PG repository JSON schema envelopes", () => {
       createdAt: now,
       updatedAt: now
     };
+    const releaseReview: ReleaseReviewRecord = {
+      id: "release-review-1",
+      taskId: "task-1",
+      pullRequestId: "pr-1",
+      decision: "approved",
+      reason: "ready to release",
+      createdAt: now,
+      updatedAt: now
+    };
 
     expect(phase.phase).toBe("WaitingDesignApproval");
     expect(artifact.type).toBe("goal");
     expect(pullRequest.goalCompletion).toBe(100);
     expect(revision.requiredChanges[0]?.type).toBe("test");
+    expect(releaseReview.decision).toBe("approved");
   });
 
   it("writes versioned envelopes for task JSON fields", async () => {
@@ -279,11 +291,21 @@ describe("PG repository JSON schema envelopes", () => {
     const artifacts = new PgWorkflowArtifactRepository(pool);
     const pullRequests = new PgPullRequestRepository(pool);
     const revisions = new PgPrRevisionRepository(pool);
+    const releaseReviews = new PgReleaseReviewRepository(pool);
 
     await phases.upsert(phase);
     await artifacts.upsert(artifact);
     await pullRequests.upsert(pullRequest);
     await revisions.upsert(revision);
+    await releaseReviews.upsert({
+      id: "release-review-1",
+      taskId: "task-1",
+      pullRequestId: "pr-1",
+      decision: "approved",
+      reason: "ready",
+      createdAt: now,
+      updatedAt: now
+    });
 
     expect(tables.workflow_artifacts[0]?.metadata_json).toEqual(
       JSON.stringify({ schemaVersion: "2026-05-11", data: { goalId: "task-1" } })
@@ -305,6 +327,15 @@ describe("PG repository JSON schema envelopes", () => {
     await expect(artifacts.findByTaskId("task-1")).resolves.toEqual([artifact]);
     await expect(pullRequests.findByTaskId("task-1")).resolves.toEqual(pullRequest);
     await expect(revisions.findByPullRequestId("pr-1")).resolves.toEqual([revision]);
+    await expect(releaseReviews.findLatestByTaskId("task-1")).resolves.toEqual({
+      id: "release-review-1",
+      taskId: "task-1",
+      pullRequestId: "pr-1",
+      decision: "approved",
+      reason: "ready",
+      createdAt: now,
+      updatedAt: now
+    });
   });
 
   it("lists workflow phases by task ordered by created_at ascending", async () => {
@@ -448,6 +479,7 @@ type SdlcTables = {
   workflow_artifacts: Array<Record<string, unknown>>;
   pull_requests: Array<Record<string, unknown>>;
   pr_revisions: Array<Record<string, unknown>>;
+  release_reviews: Array<Record<string, unknown>>;
 };
 
 function createSdlcTables(): SdlcTables {
@@ -455,7 +487,8 @@ function createSdlcTables(): SdlcTables {
     workflow_phases: [],
     workflow_artifacts: [],
     pull_requests: [],
-    pr_revisions: []
+    pr_revisions: [],
+    release_reviews: []
   };
 }
 
@@ -541,6 +574,18 @@ async function handleSdlcQuery(
     });
     return { rows: [] };
   }
+  if (normalized.startsWith("insert into release_reviews")) {
+    upsertRow(tables.release_reviews, {
+      id: values[0],
+      task_id: values[1],
+      pull_request_id: values[2],
+      decision: values[3],
+      reason: values[4],
+      created_at: values[5],
+      updated_at: values[6]
+    });
+    return { rows: [] };
+  }
   if (normalized.startsWith("select * from workflow_phases where task_id = $1 order by is_current desc")) {
     return { rows: sortWorkflowPhasesByCurrent(tables.workflow_phases.filter((row) => row.task_id === values[0])).slice(0, 1) };
   }
@@ -555,6 +600,9 @@ async function handleSdlcQuery(
   }
   if (normalized.startsWith("select * from pr_revisions where pull_request_id = $1 order by created_at asc")) {
     return { rows: sortByDateAsc(tables.pr_revisions.filter((row) => row.pull_request_id === values[0]), "created_at") };
+  }
+  if (normalized.startsWith("select * from release_reviews where task_id = $1 order by updated_at desc")) {
+    return { rows: sortByDateDesc(tables.release_reviews.filter((row) => row.task_id === values[0]), "updated_at").slice(0, 1) };
   }
   throw new Error(`Unhandled SDLC repository query: ${sql}`);
 }

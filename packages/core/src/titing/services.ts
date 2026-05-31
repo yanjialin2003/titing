@@ -133,6 +133,21 @@ export class TitingServices {
       updatedAt: now
     };
     await this.deps.tasks.create(task);
+    await this.deps.workflowPhases.upsert({
+      id: this.support.createId(),
+      taskId: task.id,
+      phase: "RequirementUnderstanding",
+      status: "active",
+      reason: "Task created",
+      createdAt: now,
+      updatedAt: now
+    });
+    await this.support.publish("workflow.phase_changed", "Workflow phase changed", task, {
+      schemaVersion: 1,
+      workflowPhase: "RequirementUnderstanding",
+      phaseStatus: "active",
+      reason: "Task created"
+    }, { pluginId: "system" });
     await this.support.emitStatus(task, "created", "Task created", "system");
     return task;
   }

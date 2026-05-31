@@ -11,6 +11,7 @@ import {
   TaskTransition,
   TitingTask,
   PullRequestRecord,
+  ReleaseReviewRecord,
   PRRevisionRecord,
   WorkflowArtifact,
   WorkflowPhaseRecord
@@ -101,4 +102,9 @@ export interface PullRequestRepository {
 export interface PRRevisionRepository {
   upsert(record: PRRevisionRecord): Promise<void>;
   findByPullRequestId(pullRequestId: string): Promise<PRRevisionRecord[]>;
+}
+
+export interface ReleaseReviewRepository {
+  upsert(record: ReleaseReviewRecord): Promise<void>;
+  findLatestByTaskId(taskId: string): Promise<ReleaseReviewRecord | null>;
 }

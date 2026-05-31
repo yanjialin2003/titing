@@ -5,6 +5,7 @@ import {
   LogPlugin,
   ObservabilityGovernancePlugin,
   PluginConfig,
+  PullRequestPlatformPlugin,
   QualityPlugin,
   RuntimePlugin,
   TaskIntegrationPlugin
@@ -129,6 +130,15 @@ describe("PluginRuntime", () => {
 
     expect(runtime.selectLogPlugin().id).toBe("log-b");
   });
+
+  it("selects a PR-capable platform plugin", () => {
+    const runtime = new PluginRuntime([
+      createBasePlugin("audit-platform", "platform", 100, ["audit"]),
+      createPullRequestPlatformPlugin("github-platform", 50)
+    ]);
+
+    expect(runtime.selectPullRequestPlatformPlugin().id).toBe("github-platform");
+  });
 });
 
 function createConfig(
@@ -241,5 +251,15 @@ function createGovernancePlugin(id: string, priority: number): ObservabilityGove
   return {
     ...createBasePlugin(id, "observability-governance", priority, ["events"]),
     kind: "observability-governance"
+  };
+}
+
+function createPullRequestPlatformPlugin(id: string, priority: number): PullRequestPlatformPlugin {
+  return {
+    ...createBasePlugin(id, "platform", priority, ["pull-request"]),
+    kind: "platform",
+    createPullRequest: async () => ({ url: "https://example.com/pr/1", provider: "github" }),
+    updatePullRequest: async () => undefined,
+    syncFeedback: async () => []
   };
 }

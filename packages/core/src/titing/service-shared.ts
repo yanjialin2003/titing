@@ -13,6 +13,7 @@ import {
   ExecutionResult,
   ExecutionRuntimeEvent,
   HumanReply,
+  HumanReviewRepository,
   ObservabilityCorrelation,
   PluginConfig,
   RepairGoal,
@@ -31,6 +32,7 @@ import {
   PluginConfigRepository,
   PRRevisionRepository,
   PullRequestRepository,
+  ReleaseReviewRepository,
   RepairGoalRepository,
   TaskTransitionRepository,
   WorkflowArtifactRepository,
@@ -56,6 +58,8 @@ export type ServiceDependencies = {
   workflowArtifacts: WorkflowArtifactRepository;
   pullRequests: PullRequestRepository;
   prRevisions: PRRevisionRepository;
+  releaseReviews: ReleaseReviewRepository;
+  humanReviews: HumanReviewRepository;
   pluginConfigs: PluginConfigRepository;
   events: EventSink;
   runtime: PluginRuntime;
@@ -162,6 +166,11 @@ export function countBy(values: string[]): Record<string, number> {
 }
 
 // --- 调度：任务优先级排序 ---
+
+/** Matches `seedAgents` placeholders (`labels: ["local"]`) that do not emit idle heartbeats. */
+export function isLocalPlaceholderAgent(agent: AgentRecord): boolean {
+  return agent.labels.includes("local");
+}
 
 export function sortTaskPriority(left: TitingTask, right: TitingTask): number {
   const rank: Record<string, number> = { high: 3, medium: 2, low: 1 };

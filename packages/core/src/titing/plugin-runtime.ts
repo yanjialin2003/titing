@@ -9,6 +9,7 @@ import {
   ObservabilityGovernancePlugin,
   PluginConfig,
   PluginKind,
+  PullRequestPlatformPlugin,
   QualityPlugin,
   RuntimePlugin,
   TaskIntegrationPlugin
@@ -91,6 +92,13 @@ export class PluginRuntime {
     return this.router.list("log", this.plugins.filter((plugin): plugin is LogPlugin => plugin.kind === "log"));
   }
 
+  getPullRequestPlatformPlugins(): PullRequestPlatformPlugin[] {
+    return this.router.list(
+      "platform",
+      this.plugins.filter(isPullRequestPlatformPlugin)
+    );
+  }
+
   /**
    * 解析执行器名（如 `codex` / `cursor`）到具体 `ExecutionPlugin`：
    * 先按 policy 排序，再取 `capabilities` 包含该 executor 的第一项。
@@ -123,4 +131,17 @@ export class PluginRuntime {
   selectLogPlugin(): LogPlugin {
     return this.router.select("log", this.getLogPlugins());
   }
+
+  selectPullRequestPlatformPlugin(): PullRequestPlatformPlugin {
+    return this.router.select("platform", this.getPullRequestPlatformPlugins(), "pull-request");
+  }
+}
+
+function isPullRequestPlatformPlugin(plugin: RuntimePlugin): plugin is PullRequestPlatformPlugin {
+  return (
+    plugin.kind === "platform" &&
+    typeof (plugin as Partial<PullRequestPlatformPlugin>).createPullRequest === "function" &&
+    typeof (plugin as Partial<PullRequestPlatformPlugin>).updatePullRequest === "function" &&
+    typeof (plugin as Partial<PullRequestPlatformPlugin>).syncFeedback === "function"
+  );
 }

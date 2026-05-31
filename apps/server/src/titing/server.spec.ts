@@ -35,11 +35,13 @@ import {
   PluginConfig,
   PluginHealth,
   PRRevisionRecord,
+  PullRequestRecord,
   RepairGoal,
   RuntimePlugin,
   TaskTransition,
   TitingTask,
   WorkflowPhase,
+  WorkflowArtifact,
   WorkflowPhaseRecord
 } from "@titing/plugin-api";
 
@@ -193,6 +195,55 @@ describe("titing server handlers", () => {
         transitions: [expect.objectContaining({ taskId: "task-1", to: "queued" })]
       }));
       expect(state.calls.getTraceView).toEqual(["trace-shared"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("serves the enriched SDLC view model", async () => {
+    const state = createState();
+    const server = await buildServerWithState(state, { startScheduler: false });
+    try {
+      const response = await server.inject({
+        method: "GET",
+        url: "/api/tasks/task-1/sdlc"
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual(expect.objectContaining({
+        currentPhase: expect.objectContaining({ phase: "WaitingPRReview" }),
+        artifactsByType: expect.objectContaining({
+          goal_report: [expect.objectContaining({ type: "goal_report" })],
+          risk_report: [expect.objectContaining({ type: "risk_report" })]
+        }),
+        pullRequest: expect.objectContaining({ id: "pr-1" }),
+        revisions: [expect.objectContaining({ pullRequestId: "pr-1" })],
+        releaseReview: expect.objectContaining({ decision: "approved" }),
+        pendingHumanReview: expect.objectContaining({ requestType: "release_approval" }),
+        latestReports: expect.objectContaining({
+          goalReport: expect.objectContaining({ type: "goal_report" }),
+          riskReport: expect.objectContaining({ type: "risk_report" })
+        })
+      }));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("exposes SDLC ops aggregates", async () => {
+    const state = createState();
+    const server = await buildServerWithState(state, { startScheduler: false });
+    try {
+      const response = await server.inject({ method: "GET", url: "/api/ops-view" });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual(expect.objectContaining({
+        sdlc: expect.objectContaining({
+          workflowPhaseCounts: { WaitingPRReview: 1 },
+          waitingReviewCounts: { WaitingPRReview: 1 },
+          staleSdlcWarnings: [expect.objectContaining({ taskId: "task-1", phase: "WaitingPRReview" })]
+        })
+      }));
     } finally {
       await server.close();
     }
@@ -814,9 +865,38 @@ function createState(overrides: Partial<RouteServiceMocks> = {}) {
       },
       getTaskSdlcView: async () => ({
         currentPhase: createWorkflowPhase("WaitingPRReview"),
-        artifacts: [],
-        pullRequest: null,
-        revisions: []
+        artifacts: [createSdlcArtifact("goal_report"), createSdlcArtifact("risk_report")],
+        artifactsByType: {
+          goal_report: [createSdlcArtifact("goal_report")],
+          risk_report: [createSdlcArtifact("risk_report")]
+        },
+        pullRequest: createPullRequest(),
+        revisions: [createPrRevision("task-1", "pr-1")],
+        releaseReview: {
+          id: "release-review-1",
+          taskId: "task-1",
+          pullRequestId: "pr-1",
+          decision: "approved",
+          reason: "ready",
+          createdAt: new Date("2026-05-11T00:00:00.000Z"),
+          updatedAt: new Date("2026-05-11T00:00:00.000Z")
+        },
+        pendingHumanReview: {
+          id: "human-review-1",
+          taskId: "task-1",
+          executionId: null,
+          requestType: "release_approval",
+          reason: "release ready",
+          externalThreadRef: null,
+          responseSummary: null,
+          status: "pending",
+          createdAt: new Date("2026-05-11T00:00:00.000Z"),
+          updatedAt: new Date("2026-05-11T00:00:00.000Z")
+        },
+        latestReports: {
+          goalReport: createSdlcArtifact("goal_report"),
+          riskReport: createSdlcArtifact("risk_report")
+        }
       })
     } as unknown as RouteServiceMocks["sdlc"],
     ...overrides
@@ -1022,6 +1102,42 @@ function createPrRevision(
       "Only address reviewer feedback"
     ],
     artifactPath: `docs/titing/${taskId}/pr-revision.yaml`,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+function createSdlcArtifact(type: WorkflowArtifact["type"]): WorkflowArtifact {
+  const now = new Date("2026-05-11T00:00:00.000Z");
+  return {
+    id: `artifact-${type}`,
+    taskId: "task-1",
+    repo: "repo",
+    branch: "main",
+    type,
+    path: `docs/titing/task-1/${type}.json`,
+    schemaVersion: 1,
+    metadata: type === "risk_report"
+      ? { summary: { high: 0, medium: 1, low: 0 } }
+      : { completion: 100 },
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+function createPullRequest(): PullRequestRecord {
+  const now = new Date("2026-05-11T00:00:00.000Z");
+  return {
+    id: "pr-1",
+    taskId: "task-1",
+    provider: "github",
+    url: "https://example.com/pr/1",
+    sourceBranch: "feature/task-1",
+    targetBranch: "main",
+    status: "waiting_review",
+    goalCompletion: 100,
+    riskSummary: { high: 0, medium: 1, low: 0 },
+    lastSyncedAt: now,
     createdAt: now,
     updatedAt: now
   };

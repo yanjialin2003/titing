@@ -1,3 +1,4 @@
+import { access } from "node:fs/promises";
 import { join, relative } from "node:path";
 import {
   ExecutionContext,
@@ -25,6 +26,9 @@ import { loadWorkflowDefinition, renderWorkflowTemplate, WorkflowNodeDefinition 
 
 type WorkflowNodeExecutionRecord = {
   node: string;
+  nodeType: WorkflowNodeDefinition["nodeType"];
+  artifactPath: string | null;
+  exitWhen: WorkflowNodeDefinition["exitWhen"];
   iteration: number;
   loopCount: number;
   exitCode: number;
@@ -159,7 +163,9 @@ abstract class BaseCliExecutionPlugin implements ExecutionPlugin {
     for (const node of nodes) {
       const loopCount = node.loopEnabled ? node.maxLoops : 1;
       for (let iteration = 1; iteration <= loopCount; iteration += 1) {
-        const prompt = this.buildWorkflowPrompt(task, workspace, goal, node, workflowPromptsPath);
+        const variables = this.buildWorkflowVariables(task, workspace, goal, workflowPromptsPath);
+        const renderedArtifactPath = node.artifactPath ? renderWorkflowTemplate(node.artifactPath, variables) : null;
+        const prompt = this.buildWorkflowPrompt(task, workspace, goal, node, workflowPromptsPath, variables);
         const outputPath = join(workspace.artifactsPath, `${this.id}-last-message.txt`);
         const args = isFirstInvocation
           ? (resumeWorkflow
@@ -175,6 +181,9 @@ abstract class BaseCliExecutionPlugin implements ExecutionPlugin {
 
         nodeExecutions.push({
           node: node.name,
+          nodeType: node.nodeType,
+          artifactPath: renderedArtifactPath,
+          exitWhen: node.exitWhen,
           iteration,
           loopCount,
           exitCode: result.exitCode,
@@ -211,6 +220,30 @@ abstract class BaseCliExecutionPlugin implements ExecutionPlugin {
             }
           };
         }
+
+        if (node.exitWhen === "artifact_exists" && renderedArtifactPath) {
+          const artifactPresent = await pathExists(join(workspace.repoPath, renderedArtifactPath));
+          if (!artifactPresent) {
+            const message = `Required workflow artifact missing: ${renderedArtifactPath}`;
+            return {
+              exitCode: 1,
+              stdout: stdoutParts.join("\n\n"),
+              stderr: message,
+              summary: message,
+              sessionId: latestSessionId,
+              timedOut: false,
+              errorCategory: "command_failed",
+              timeoutCategory: "none",
+              metadata: {
+                ...latestMetadata,
+                workflowStage: "execute",
+                workflowPromptsPath,
+                workflowNodeNames: nodes.map((item) => item.name),
+                nodeExecutions
+              }
+            };
+          }
+        }
       }
     }
 
@@ -238,9 +271,9 @@ abstract class BaseCliExecutionPlugin implements ExecutionPlugin {
     workspace: PreparedWorkspace,
     goal: RepairGoal | null,
     node: WorkflowNodeDefinition,
-    workflowPromptsPath: string
+    workflowPromptsPath: string,
+    variables = this.buildWorkflowVariables(task, workspace, goal, workflowPromptsPath)
   ): string {
-    const variables = this.buildWorkflowVariables(task, workspace, goal, workflowPromptsPath);
     const basePrompt = renderWorkflowTemplate(node.promptTemplate, variables);
     if (!goal) {
       return basePrompt;
@@ -529,6 +562,15 @@ abstract class BaseCliExecutionPlugin implements ExecutionPlugin {
           }
         : {})
     };
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
   }
 }
 

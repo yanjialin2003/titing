@@ -28,9 +28,11 @@ import {
   PgAgentRepository,
   PgEvalResultRepository,
   PgExecutionRepository,
+  PgHumanReviewRepository,
   PgPluginConfigRepository,
   PgPrRevisionRepository,
   PgPullRequestRepository,
+  PgReleaseReviewRepository,
   PgRepairGoalRepository,
   PgTaskRepository,
   PgTaskTransitionRepository,
@@ -110,6 +112,8 @@ export async function buildServer(config: ServerConfig = readConfig()) {
   const workflowArtifacts = new PgWorkflowArtifactRepository(database.pool);
   const pullRequests = new PgPullRequestRepository(database.pool);
   const prRevisions = new PgPrRevisionRepository(database.pool);
+  const releaseReviews = new PgReleaseReviewRepository(database.pool);
+  const humanReviews = new PgHumanReviewRepository(database.pool);
   const pluginConfigs: PluginConfigRepository = new PgPluginConfigRepository(database.pool);
   const runtime = new PluginRuntime(await createResolvedPlugins(config), await pluginConfigs.list());
   await runtime.init();
@@ -129,6 +133,8 @@ export async function buildServer(config: ServerConfig = readConfig()) {
     workflowArtifacts,
     pullRequests,
     prRevisions,
+    releaseReviews,
+    humanReviews,
     pluginConfigs,
     events,
     runtime,

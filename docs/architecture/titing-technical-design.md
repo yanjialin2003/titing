@@ -261,6 +261,58 @@ Failure semantics:
 - report_json
 - created_at
 
+### workflow_artifacts
+
+- id
+- task_id
+- repo
+- branch
+- type
+- path
+- schema_version
+- metadata_json
+- created_at
+- updated_at
+
+### pull_requests
+
+- id
+- task_id
+- provider
+- url
+- source_branch
+- target_branch
+- status
+- goal_completion
+- risk_summary_json
+- last_synced_at
+- created_at
+- updated_at
+
+### pr_revisions
+
+- id
+- task_id
+- pull_request_id
+- source
+- status
+- feedback_json
+- required_changes_json
+- constraints_json
+- artifact_path
+- created_at
+- updated_at
+
+### release_reviews
+
+- id
+- task_id
+- pull_request_id
+- decision
+- reason
+- created_at
+- updated_at
+
 ### plugin_configs
 
 - id
@@ -288,10 +340,13 @@ Failure semantics:
 - POST /api/tasks/:id/design-approval
 - POST /api/tasks/:id/pr-revisions
 - POST /api/tasks/:id/release-review
+- GET /api/ops-view
 - GET /api/agents
 - GET /api/plugins
 - GET /api/dashboard
 - GET /api/events
+
+The SDLC view returns the current workflow phase, all workflow artifacts, artifacts grouped by type, latest design/goal/report references, the current pull request, PR revisions, the latest release review, and the pending human review if one exists. Design approval, PR revision, and release review routes are the write gates for the human-controlled SDLC stages.
 
 ## Goal Loop
 

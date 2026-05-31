@@ -4,15 +4,21 @@
 import {
   AgentRecord,
   EnvironmentContext,
+  EvaluationReport,
   EvalResult,
   ExecutionContext,
   ExecutionRecord,
   ExecutionResult,
+  GoalDefinition,
   NeedsHumanPayload,
   PreparedWorkspace,
   RepairGoal,
-  TitingTask
+  RiskSuggestion,
+  TitingTask,
+  WorkflowArtifact
 } from "@titing/plugin-api";
+import { buildGoalReportFromEvaluation } from "./goal-verifier";
+import { buildRiskReport } from "./risk-report";
 import { ServiceSupport } from "./service-support";
 import {
   buildFailureHash,
@@ -34,6 +40,7 @@ import {
   ServiceConfig,
   ServiceDependencies
 } from "./service-shared";
+import { SdlcService } from "./sdlc-service";
 
 /**
  * 单任务执行管线（由 `ServiceScheduler` 在 Agent claim 后调用）：
@@ -319,6 +326,7 @@ export class ServiceExecution {
           score: evalResult.score,
           riskLevel: evalResult.riskLevel
         });
+        await this.recordSdlcGoalReportIfNeeded(currentTask, quality, execution);
 
         const evalChecks = readQualityChecks(evalResult.report);
         if (evalResult.passed) {
@@ -738,4 +746,135 @@ export class ServiceExecution {
     await this.support.reportTaskResultIfNeeded(blockedTask, result.summary);
     return blockedTask;
   }
+
+  private async recordSdlcGoalReportIfNeeded(
+    task: TitingTask,
+    quality: {
+      checks: EvaluationReport["checks"];
+      riskLevel: EvaluationReport["riskLevel"];
+      score: EvaluationReport["score"];
+      report: Record<string, unknown>;
+    },
+    execution: ExecutionRecord
+  ): Promise<void> {
+    const currentPhase = await this.deps.workflowPhases.findCurrentByTaskId(task.id);
+    if (!currentPhase || !["GoalVerification", "GoalVerificationAfterRevision"].includes(currentPhase.phase)) {
+      return;
+    }
+    const artifacts = await this.deps.workflowArtifacts.findByTaskId(task.id);
+    const goal = readGoalDefinitionFromArtifacts(artifacts);
+    if (!goal) {
+      return;
+    }
+    const artifactInputs = [...artifacts, {
+      id: "goal-report-pending",
+      taskId: task.id,
+      repo: task.repo,
+      branch: task.branch,
+      type: "goal_report" as const,
+      path: `docs/titing/${task.id}/goal_report.json`,
+      schemaVersion: 1,
+      metadata: {},
+      createdAt: this.support.now(),
+      updatedAt: this.support.now()
+    }];
+    const report = buildGoalReportFromEvaluation({
+      id: this.support.createId(),
+      now: this.support.now(),
+      goal,
+      artifacts: artifactInputs,
+      evaluation: {
+        checks: quality.checks,
+        riskLevel: quality.riskLevel,
+        score: quality.score,
+        acceptanceStatus: quality.score >= 100 ? "passed" : "failed",
+        failureClass: typeof quality.report.failureClass === "string" ? quality.report.failureClass : "unknown",
+        evidence: readEvaluationEvidence(quality.report)
+      }
+    });
+    const sdlc = new SdlcService(this.deps, this.config);
+    await sdlc.recordGoalReport(task.id, report);
+    if (report.completion >= 100 && report.failed.length === 0 && report.constraintViolations.length === 0) {
+      const risk = buildRiskReport({
+        id: this.support.createId(),
+        taskId: task.id,
+        now: this.support.now(),
+        diff: readDiffStats(quality.report),
+        qualityRiskLevel: quality.riskLevel,
+        qualityChecks: quality.checks,
+        riskSuggestions: [
+          ...readRiskSuggestions(quality.report),
+          ...readGovernanceFindingsAsSuggestions(quality.report)
+        ],
+        testGaps: readStringArray(quality.report.testGaps)
+      });
+      await sdlc.recordRiskReport(task.id, risk.report, risk.markdown);
+    }
+    await this.support.appendExecutionLog(
+      task,
+      execution,
+      "goal.verified",
+      "Goal report generated from quality evidence",
+      {
+        goalReportId: report.id,
+        completion: report.completion,
+        failed: report.failed,
+        constraintViolations: report.constraintViolations
+      },
+      this.support.buildCorrelation({ task, execution })
+    );
+  }
+}
+
+function readGoalDefinitionFromArtifacts(artifacts: WorkflowArtifact[]): GoalDefinition | null {
+  const goalArtifact = artifacts.find((artifact) => artifact.type === "goal");
+  const value = goalArtifact?.metadata.goalDefinition;
+  return value && typeof value === "object" ? value as GoalDefinition : null;
+}
+
+function readEvaluationEvidence(report: Record<string, unknown>): Record<string, unknown> {
+  const evidence = report.evidence;
+  return evidence && typeof evidence === "object" && !Array.isArray(evidence)
+    ? evidence as Record<string, unknown>
+    : {};
+}
+
+function readRiskSuggestions(report: Record<string, unknown>): RiskSuggestion[] {
+  const value = report.riskSuggestions;
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((item): item is RiskSuggestion => {
+    if (!item || typeof item !== "object") {
+      return false;
+    }
+    const candidate = item as Record<string, unknown>;
+    return (
+      (candidate.level === "low" || candidate.level === "medium" || candidate.level === "high") &&
+      (candidate.source === "quality" || candidate.source === "intelligence" || candidate.source === "governance") &&
+      typeof candidate.description === "string" &&
+      Array.isArray(candidate.affectedPaths)
+    );
+  });
+}
+
+function readGovernanceFindingsAsSuggestions(report: Record<string, unknown>): RiskSuggestion[] {
+  const entries = Array.isArray(report.governance) ? report.governance : [];
+  return entries.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") {
+      return [];
+    }
+    const value = entry as Record<string, unknown>;
+    const level = value.outcome === "blocked" ? "high" : "medium";
+    return readStringArray(value.findings).map((description) => ({
+      level,
+      source: "governance" as const,
+      description,
+      affectedPaths: []
+    }));
+  });
+}
+
+function readStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }

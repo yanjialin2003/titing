@@ -1,6 +1,6 @@
 # Titing 数据库 Schema
 
-更新日期：2026-05-12
+更新日期：2026-05-31
 
 当前服务端使用 SQLite，默认数据库文件：
 
@@ -14,7 +14,7 @@
 npm run migration:run -w apps/server
 ```
 
-当前 schema 由以下迁移文件名维护（均位于服务端迁移目录）：001_initial.sql、002_indexes_and_external_id_scope.sql、003_json_schema_envelopes.sql、004_human_reviews_and_agent_leases.sql、005_task_source_identity.sql、006_goal_driven_sdlc.sql。
+当前 schema 由以下迁移文件名维护（均位于服务端迁移目录）：001_initial.sql、002_indexes_and_external_id_scope.sql、003_json_schema_envelopes.sql、004_human_reviews_and_agent_leases.sql、005_task_source_identity.sql、006_goal_driven_sdlc.sql、007_plugin_contracts.sql、008_release_reviews.sql。
 
 ## 表说明
 
@@ -285,6 +285,31 @@ Goal-Driven SDLC PR 修订记录表，由 migration 006 新增。
 - source 当前支持 `reviewer_comment`、`review_decision`、`task_board_comment`。
 - status 当前支持 pending、running、completed、failed。
 - feedback_json、required_changes_json、constraints_json 均使用 JSON envelope 存储。
+
+### 表 release_reviews
+
+Goal-Driven SDLC 发布审核记录表，由 migration 008 新增。
+
+关键字段：
+
+- id
+- task_id
+- pull_request_id
+- decision
+- reason
+- created_at
+- updated_at
+
+约束：
+
+- id 主键
+- task_id 关联 tasks.id
+- pull_request_id 关联 pull_requests.id
+
+说明：
+
+- decision 使用 pending、approved、deferred、rejected。
+- 每次 release review 请求或最终决策会 upsert 对应记录；查询侧按 task_id 和 updated_at 读取最新记录。
 
 ## JSON Envelope 约定
 

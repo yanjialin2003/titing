@@ -564,24 +564,28 @@ Titing 2.0 不要求立即新增全新的 `PluginKind`。推荐先把 SDLC 能�
 
 所有关键行为必须产出结构化事件：
 
-- `workflow.phase_changed`
-- `workflow.artifact_created`
-- `workflow.artifact_updated`
-- `review.requested`
-- `review.approved`
-- `review.changes_requested`
-- `goal.verified`
-- `goal.gap_detected`
-- `risk.reported`
-- `pr.created`
-- `pr.updated`
-- `pr.feedback_synced`
-- `revision.created`
-- `revision.verified`
-- `release.review_requested`
-- `release.approved`
+事件 envelope 必须包含顶层 `taskId`、`traceId`、`schemaVersion`、`eventType`、`createdAt`。事件 `data` 必须包含 `schemaVersion`、当前 `workflowPhase`（如阶段尚未创建可为空）、以及 `correlation.eventId`、`correlation.traceId`、`correlation.taskId`。涉及产物、PR、revision、release review 的事件必须包含对应 id 或 path，便于从事件追溯到数据库记录和仓库文件。
 
-事件必须包含 `taskId`、`traceId`、`workflowPhase`、`schemaVersion` 和可追踪的 artifact 引用。
+| Event | Required data |
+| --- | --- |
+| `workflow.phase_changed` | `workflowPhase`, `previousWorkflowPhase`, `phaseStatus`, `reason` |
+| `workflow.artifact_created` | `workflowPhase`, `workflowArtifactType`, `artifactId`, `artifactPath` |
+| `workflow.artifact_updated` | `workflowPhase`, `workflowArtifactType`, `artifactId`, `artifactPath` |
+| `review.requested` | `workflowPhase`, `requestType`, `artifactPaths`, `reason` |
+| `review.approved` | `workflowPhase`, `reason` |
+| `review.changes_requested` | `workflowPhase`, `reason` |
+| `goal.verified` | `workflowPhase`, `goalId`, `goalReportId`, `completion`, `satisfied` |
+| `goal.gap_detected` | `workflowPhase`, `goalId`, `goalReportId`, `completion`, `failed`, `constraintViolations`, `gapAnalysis` |
+| `risk.reported` | `workflowPhase`, `riskReportId`, `artifactPath`, `summary` |
+| `pr.created` | `workflowPhase`, `pullRequestId`, `pullRequestUrl`, `provider`, `goalCompletion`, `riskSummary` |
+| `pr.updated` | `workflowPhase`, `pullRequestId`, `pullRequestUrl`, `provider`, `goalCompletion`, `riskSummary` |
+| `pr.feedback_synced` | `workflowPhase`, `pullRequestId`, `pullRequestUrl`, `feedbackCount` |
+| `revision.created` | `workflowPhase`, `revisionId`, `pullRequestId`, `artifactPath` |
+| `revision.verified` | `workflowPhase`, `revisionId`, `pullRequestId`, `pullRequestUrl` |
+| `release.review_requested` | `workflowPhase`, `pullRequestId`, `pullRequestUrl`, `reason` |
+| `release.approved` | `workflowPhase`, `releaseReviewId`, `pullRequestId`, `decision`, `reason` |
+| `release.deferred` | `workflowPhase`, `releaseReviewId`, `pullRequestId`, `decision`, `reason` |
+| `release.rejected` | `workflowPhase`, `releaseReviewId`, `pullRequestId`, `decision`, `reason` |
 
 ## 12. 成功标准
 

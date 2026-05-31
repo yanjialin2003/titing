@@ -1,6 +1,6 @@
 # Titing API
 
-更新日期：2026-05-12
+更新日期：2026-05-31
 
 本文档描述当前 Fastify 服务端对外暴露的 HTTP API。默认基准地址（Base URL）：
 
@@ -243,7 +243,26 @@ http://localhost:3000/api
   },
   "artifacts": [],
   "pullRequest": null,
-  "revisions": []
+  "revisions": [],
+  "releaseReview": null,
+  "artifactsByType": {
+    "design": [],
+    "goal": [],
+    "goal_report": [],
+    "risk_report": [],
+    "pr_description": [],
+    "revision": [],
+    "revision_report": []
+  },
+  "pendingHumanReview": null,
+  "latestReports": {
+    "design": null,
+    "goal": null,
+    "goalReport": null,
+    "riskReport": null,
+    "prDescription": null,
+    "revisionReport": null
+  }
 }
 ```
 
@@ -253,6 +272,10 @@ http://localhost:3000/api
 - artifacts：当前任务登记的 `WorkflowArtifact[]`。
 - pullRequest：当前任务关联的 `PullRequestRecord`，不存在时为 null。
 - revisions：当前 PR 下的 `PRRevisionRecord[]`。
+- releaseReview：当前任务最新的 `ReleaseReviewRecord`，不存在时为 null。
+- artifactsByType：按 artifact type 分组的产物索引，供控制台卡片直接渲染。
+- pendingHumanReview：最新 pending 的人工审核项，当前覆盖 design/goal approval、PR feedback、release approval。
+- latestReports：按 SDLC 卡片常用类型抽取的最新 design、goal、goal report、risk report、PR 描述和 revision report 产物。
 
 ### POST /tasks/:id/design-approval
 
@@ -304,6 +327,7 @@ reason 可选；省略时由服务端写入默认原因。
 - 服务端会追加 PR 修订默认约束，并将 workflow phase 推进到 `PRRevision`。
 - 成功响应状态码为 201，响应体为创建的 `PRRevisionRecord`。
 - 请求体不符合以上结构时返回 400，响应体包含 error 字段。
+- 修订完成后，core 会校验同一 PR、原始 goal artifact path 未变、未扩大 scope，写入 `revision_report`、更新 `goal_report`、`risk_report`、`pr_description`，并回到 `WaitingPRReview`。
 
 ### POST /tasks/:id/release-review
 
@@ -323,6 +347,48 @@ decision 允许值：
 - approved：从 `WaitingReleaseApproval` 推进到 `Done`。
 - deferred：从 `WaitingReleaseApproval` 推进到 `ReleaseDeferred`。
 - rejected：从 `WaitingReleaseApproval` 推进到 `Rejected`。
+
+说明：
+
+- 服务端会持久化 `ReleaseReviewRecord`，字段包括 id、taskId、pullRequestId、decision、reason、createdAt、updatedAt。
+- `decision=pending` 仅由 release review request 创建；该接口只接受 approved、deferred、rejected。
+
+## Ops View
+
+### GET /ops-view
+
+查询控制台运维聚合视图。响应包含 dashboard、tasks、agents、plugins，以及 SDLC 聚合摘要。
+
+SDLC 摘要字段：
+
+- workflowPhaseCounts：按当前 workflow phase 统计任务数。
+- waitingReviewCounts：统计 `Waiting*` 阶段，以及 Rejected、ReleaseDeferred 等需要人工关注的终态。
+- staleSdlcWarnings：等待类 workflow phase 超过 24 小时的任务告警，包含 taskId、phase、reason。
+
+示例片段：
+
+```json
+{
+  "schemaVersion": "2026-05-13",
+  "sdlc": {
+    "workflowPhaseCounts": {
+      "WaitingDesignApproval": 1,
+      "WaitingPRReview": 2
+    },
+    "waitingReviewCounts": {
+      "WaitingDesignApproval": 1,
+      "WaitingPRReview": 2
+    },
+    "staleSdlcWarnings": [
+      {
+        "taskId": "task-1",
+        "phase": "WaitingPRReview",
+        "reason": "waiting workflow phase is older than 24h"
+      }
+    ]
+  }
+}
+```
 
 ### GET /traces/:traceId
 

@@ -487,6 +487,47 @@ th {
   border-color: rgba(88, 112, 75, 0.2);
 }
 
+.sdlc-board {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.sdlc-card {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-height: 210px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px;
+  background: rgba(255, 255, 255, 0.58);
+}
+
+.artifact-line {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  min-width: 0;
+}
+
+.artifact-line code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.compact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.compact-actions .secondary-button {
+  min-height: 34px;
+  padding: 7px 10px;
+}
+
 .summary-title {
   margin: 0 0 6px;
   font-size: 1.05rem;
@@ -697,6 +738,7 @@ th {
   .detail-grid,
   .mini-grid,
   .dual,
+  .sdlc-board,
   .summary-strip {
     grid-template-columns: 1fr;
   }

@@ -17,6 +17,8 @@ import {
   PRRevisionRepository,
   PullRequestRecord,
   PullRequestRepository,
+  ReleaseReviewRecord,
+  ReleaseReviewRepository,
   RepairGoal,
   RepairGoalRepository,
   TaskListQuery,
@@ -708,6 +710,41 @@ export class PgPrRevisionRepository implements PRRevisionRepository {
   }
 }
 
+export class PgReleaseReviewRepository implements ReleaseReviewRepository {
+  constructor(private readonly pool: DatabaseClient) {}
+
+  async upsert(record: ReleaseReviewRecord): Promise<void> {
+    await this.pool.query(
+      `insert into release_reviews (
+        id, task_id, pull_request_id, decision, reason, created_at, updated_at
+      ) values ($1,$2,$3,$4,$5,$6,$7)
+      on conflict (id) do update set
+        task_id = excluded.task_id,
+        pull_request_id = excluded.pull_request_id,
+        decision = excluded.decision,
+        reason = excluded.reason,
+        updated_at = excluded.updated_at`,
+      [
+        record.id,
+        record.taskId,
+        record.pullRequestId,
+        record.decision,
+        record.reason,
+        record.createdAt,
+        record.updatedAt
+      ]
+    );
+  }
+
+  async findLatestByTaskId(taskId: string): Promise<ReleaseReviewRecord | null> {
+    const result = await this.pool.query(
+      "select * from release_reviews where task_id = $1 order by updated_at desc limit 1",
+      [taskId]
+    );
+    return result.rows[0] ? mapReleaseReview(result.rows[0]) : null;
+  }
+}
+
 function mapTask(row: Record<string, unknown>): TitingTask {
   return {
     id: String(row.id),
@@ -918,6 +955,18 @@ function mapPrRevision(row: Record<string, unknown>): PRRevisionRecord {
     requiredChanges: decodeRequiredChanges(row.required_changes_json),
     constraints: decodeJsonArray(row.constraints_json),
     artifactPath: String(row.artifact_path),
+    createdAt: toDate(row.created_at),
+    updatedAt: toDate(row.updated_at)
+  };
+}
+
+function mapReleaseReview(row: Record<string, unknown>): ReleaseReviewRecord {
+  return {
+    id: String(row.id),
+    taskId: String(row.task_id),
+    pullRequestId: String(row.pull_request_id),
+    decision: row.decision as ReleaseReviewRecord["decision"],
+    reason: String(row.reason),
     createdAt: toDate(row.created_at),
     updatedAt: toDate(row.updated_at)
   };

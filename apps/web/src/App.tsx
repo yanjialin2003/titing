@@ -37,6 +37,14 @@ type OpsSnapshot = {
   }>;
 };
 
+type OpsView = {
+  sdlc?: {
+    workflowPhaseCounts?: Record<string, number>;
+    waitingReviewCounts?: Record<string, number>;
+    staleSdlcWarnings?: Array<{ taskId: string; phase: string; reason: string }>;
+  };
+};
+
 type Task = {
   id: string;
   title: string;
@@ -197,8 +205,15 @@ type TaskDetails = {
 type SdlcView = {
   currentPhase: ({ phase?: string; status?: string } & Record<string, unknown>) | null;
   artifacts: Array<Record<string, unknown>>;
-  pullRequest: ({ status?: string } & Record<string, unknown>) | null;
+  artifactsByType?: Record<string, Array<Record<string, unknown>>>;
+  pullRequest: ({ id?: string; status?: string; url?: string; goalCompletion?: number; riskSummary?: Record<string, number> } & Record<string, unknown>) | null;
   revisions: Array<Record<string, unknown>>;
+  releaseReview?: ({ decision?: string; reason?: string } & Record<string, unknown>) | null;
+  pendingHumanReview?: ({ requestType?: string; reason?: string; status?: string } & Record<string, unknown>) | null;
+  latestReports?: {
+    goalReport?: Record<string, unknown> | null;
+    riskReport?: Record<string, unknown> | null;
+  };
 };
 
 type EventItem = {
@@ -232,13 +247,18 @@ function defaultSdlcView(): SdlcView {
     currentPhase: null,
     artifacts: [],
     pullRequest: null,
-    revisions: []
+    revisions: [],
+    artifactsByType: {},
+    releaseReview: null,
+    pendingHumanReview: null,
+    latestReports: { goalReport: null, riskReport: null }
   };
 }
 
 export default function App() {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [opsSnapshot, setOpsSnapshot] = useState<OpsSnapshot | null>(null);
+  const [opsView, setOpsView] = useState<OpsView | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
@@ -374,12 +394,13 @@ export default function App() {
   const filteredSelectedEvents = selectedEvents.filter((event) => matchesEventCategory(event.eventType, eventCategoryFilter));
   const filteredSelectedLogs = selectedExecutionLogs.filter((log) => matchesEventCategory(log.eventType, eventCategoryFilter));
   const selectedExecutionSummary = selectedDetails ? summarizeExecutionState(selectedTask, selectedDetails, selectedEvents) : null;
-  const sdlcSections = [
-    { title: "Design Review", metric: selectedSdlcView?.currentPhase?.phase === "WaitingDesignApproval" ? "Waiting" : "Ready" },
-    { title: "Goal Execution", metric: selectedSdlcView?.currentPhase?.phase ?? "Not started" },
-    { title: "PR Review", metric: selectedSdlcView?.pullRequest?.status ?? "No PR" },
-    { title: "Release Review", metric: selectedSdlcView?.currentPhase?.phase === "WaitingReleaseApproval" ? "Waiting" : "Not ready" }
-  ];
+  const sdlcArtifactsByType = selectedSdlcView ? normalizeArtifactsByType(selectedSdlcView) : {};
+  const designArtifact = firstArtifact(sdlcArtifactsByType.design);
+  const goalArtifact = firstArtifact(sdlcArtifactsByType.goal);
+  const goalReport = selectedSdlcView?.latestReports?.goalReport ?? firstArtifact(sdlcArtifactsByType.goal_report);
+  const riskReport = selectedSdlcView?.latestReports?.riskReport ?? firstArtifact(sdlcArtifactsByType.risk_report);
+  const failedCriteria = readStringArray(goalReport?.metadata, "failed");
+  const riskSummary = readRiskSummary(riskReport?.metadata);
   const selectedPlugin = plugins.find((plugin) => plugin.id === selectedPluginId) ?? null;
   const selectedPluginConfig = selectedPlugin
     ? pluginConfigs.find((config) => config.pluginId === selectedPlugin.id) ?? null
@@ -394,6 +415,7 @@ export default function App() {
       const [
         dashboardResponse,
         opsResponse,
+        opsViewResponse,
         tasksResponse,
         agentsResponse,
         pluginsResponse,
@@ -403,6 +425,7 @@ export default function App() {
       ] = await Promise.all([
         fetchJson<DashboardData>("/dashboard"),
         fetchJson<OpsSnapshot>("/ops/events"),
+        fetchJson<OpsView>("/ops-view"),
         fetchJson<Task[]>("/tasks"),
         fetchJson<Agent[]>("/agents"),
         fetchJson<Plugin[]>("/plugins"),
@@ -412,6 +435,7 @@ export default function App() {
       ]);
       setDashboard(dashboardResponse);
       setOpsSnapshot(opsResponse);
+      setOpsView(opsViewResponse);
       setTasks(tasksResponse);
       setAgents(agentsResponse);
       setPlugins(pluginsResponse);
@@ -480,6 +504,34 @@ export default function App() {
       await postJson(`/tasks/${taskId}/${action}`);
       await Promise.all([refreshAll(), refreshTaskDetails(taskId)]);
       setRefreshError(null);
+      setDetailError(null);
+    } catch (actionError) {
+      setDetailError(actionError instanceof Error ? actionError.message : String(actionError));
+    }
+  }
+
+  async function submitSdlcDecision(
+    taskId: string,
+    endpoint: "design-approval" | "release-review",
+    decision: string
+  ): Promise<void> {
+    try {
+      await postJson(`/tasks/${taskId}/${endpoint}`, { decision, reason: `${decision} from dashboard` });
+      await Promise.all([refreshAll(), refreshTaskDetails(taskId)]);
+      setDetailError(null);
+    } catch (actionError) {
+      setDetailError(actionError instanceof Error ? actionError.message : String(actionError));
+    }
+  }
+
+  async function startPrRevision(taskId: string, pullRequestId: string): Promise<void> {
+    try {
+      await postJson(`/tasks/${taskId}/pr-revisions`, {
+        pullRequestId,
+        feedback: ["Reviewer feedback requested from dashboard"],
+        requiredChanges: [{ type: "code", instruction: "Address reviewer feedback" }]
+      });
+      await Promise.all([refreshAll(), refreshTaskDetails(taskId)]);
       setDetailError(null);
     } catch (actionError) {
       setDetailError(actionError instanceof Error ? actionError.message : String(actionError));
@@ -664,6 +716,14 @@ export default function App() {
 
         <div className="ops-summary-grid">
           <StatCard title="Watched Events" value={opsSnapshot?.watchedEventCount ?? 0} detail={formatCounts(opsSnapshot?.eventTypeCounts ?? {})} />
+          <StatCard title="Waiting Design" value={opsView?.sdlc?.waitingReviewCounts?.WaitingDesignApproval ?? 0} detail="design approval" />
+          <StatCard title="Waiting PR" value={opsView?.sdlc?.waitingReviewCounts?.WaitingPRReview ?? 0} detail="pull request review" />
+          <StatCard title="Waiting Release" value={opsView?.sdlc?.waitingReviewCounts?.WaitingReleaseApproval ?? 0} detail="release approval" />
+          <StatCard
+            title="Blocked SDLC"
+            value={(opsView?.sdlc?.waitingReviewCounts?.Rejected ?? 0) + (opsView?.sdlc?.waitingReviewCounts?.ReleaseDeferred ?? 0)}
+            detail={`stale ${opsView?.sdlc?.staleSdlcWarnings?.length ?? 0}`}
+          />
           <StatCard
             title="Abnormal Tasks"
             value={opsSnapshot?.recentAbnormalTasks.length ?? 0}
@@ -846,14 +906,50 @@ export default function App() {
                 </button>
               </div>
 
-              <section className="summary-strip" aria-label="SDLC review board">
-                {sdlcSections.map((section) => (
-                  <article className="summary-card neutral" key={section.title}>
-                    <p className="eyebrow compact">{section.title}</p>
-                    <p className="summary-title">{section.metric}</p>
-                    <p className="meta">SDLC</p>
-                  </article>
-                ))}
+              <section className="sdlc-board" aria-label="SDLC review board">
+                <article className="sdlc-card">
+                  <p className="eyebrow compact">Design Review</p>
+                  <p className="summary-title">{selectedSdlcView?.currentPhase?.phase === "WaitingDesignApproval" ? "Waiting" : selectedSdlcView?.currentPhase?.phase ?? "Not started"}</p>
+                  <ArtifactLine label="Design" artifact={designArtifact} />
+                  <ArtifactLine label="Goal" artifact={goalArtifact} />
+                  <p className="meta">{selectedSdlcView?.pendingHumanReview?.requestType ?? "No pending review"}</p>
+                  <div className="compact-actions">
+                    <button className="secondary-button" disabled={!selectedTask} onClick={() => selectedTask && void submitSdlcDecision(selectedTask.id, "design-approval", "approved")} type="button">Approve</button>
+                    <button className="secondary-button" disabled={!selectedTask} onClick={() => selectedTask && void submitSdlcDecision(selectedTask.id, "design-approval", "changes_requested")} type="button">Changes</button>
+                    <button className="secondary-button danger-outline" disabled={!selectedTask} onClick={() => selectedTask && void submitSdlcDecision(selectedTask.id, "design-approval", "rejected")} type="button">Reject</button>
+                  </div>
+                </article>
+
+                <article className="sdlc-card">
+                  <p className="eyebrow compact">Goal Execution</p>
+                  <p className="summary-title">{formatPercent(readNumber(goalReport?.metadata, "completion"))}</p>
+                  <ArtifactLine label="Goal report" artifact={goalReport} />
+                  <p className="meta">{failedCriteria.length > 0 ? `Failed: ${failedCriteria.join(", ")}` : "Criteria clear"}</p>
+                  <p className="mono">{selectedSdlcView?.currentPhase?.phase ?? "Not started"}</p>
+                </article>
+
+                <article className="sdlc-card">
+                  <p className="eyebrow compact">PR Review</p>
+                  <p className="summary-title">{selectedSdlcView?.pullRequest?.status ?? "No PR"}</p>
+                  {selectedSdlcView?.pullRequest?.url ? <a href={String(selectedSdlcView.pullRequest.url)}>{String(selectedSdlcView.pullRequest.url)}</a> : <p className="meta">No pull request URL</p>}
+                  <ArtifactLine label="Risk" artifact={riskReport} />
+                  <p className="meta">Risk {riskSummary}</p>
+                  <p className="meta">Revisions {selectedSdlcView?.revisions.length ?? 0}</p>
+                  <div className="compact-actions">
+                    <button className="secondary-button" disabled={!selectedTask || !selectedSdlcView?.pullRequest?.id} onClick={() => selectedTask && selectedSdlcView?.pullRequest?.id && void startPrRevision(selectedTask.id, String(selectedSdlcView.pullRequest.id))} type="button">Start revision</button>
+                  </div>
+                </article>
+
+                <article className="sdlc-card">
+                  <p className="eyebrow compact">Release Review</p>
+                  <p className="summary-title">{selectedSdlcView?.releaseReview?.decision ?? (selectedSdlcView?.currentPhase?.phase === "WaitingReleaseApproval" ? "Waiting" : "Not ready")}</p>
+                  <p className="meta">{selectedSdlcView?.releaseReview?.reason ?? selectedSdlcView?.pendingHumanReview?.reason ?? "No release decision"}</p>
+                  <div className="compact-actions">
+                    <button className="secondary-button" disabled={!selectedTask} onClick={() => selectedTask && void submitSdlcDecision(selectedTask.id, "release-review", "approved")} type="button">Approve</button>
+                    <button className="secondary-button" disabled={!selectedTask} onClick={() => selectedTask && void submitSdlcDecision(selectedTask.id, "release-review", "deferred")} type="button">Defer</button>
+                    <button className="secondary-button danger-outline" disabled={!selectedTask} onClick={() => selectedTask && void submitSdlcDecision(selectedTask.id, "release-review", "rejected")} type="button">Reject</button>
+                  </div>
+                </article>
               </section>
 
               <div className="detail-grid">
@@ -1256,6 +1352,16 @@ function Metric(props: { label: string; value: string; mono?: boolean }) {
   );
 }
 
+function ArtifactLine(props: { label: string; artifact?: Record<string, unknown> | null }) {
+  const path = typeof props.artifact?.path === "string" ? props.artifact.path : null;
+  return (
+    <p className="artifact-line">
+      <span>{props.label}</span>
+      {path ? <code>{path}</code> : <span className="meta">Missing</span>}
+    </p>
+  );
+}
+
 async function fetchJson<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`);
   if (!response.ok) {
@@ -1282,6 +1388,50 @@ function formatCounts(counts: Record<string, number>): string {
     return "none";
   }
   return entries.map(([key, value]) => `${key}:${value}`).join(" · ");
+}
+
+function normalizeArtifactsByType(view: SdlcView): Record<string, Array<Record<string, unknown>>> {
+  if (view.artifactsByType) {
+    return view.artifactsByType;
+  }
+  return view.artifacts.reduce<Record<string, Array<Record<string, unknown>>>>((result, artifact) => {
+    const type = typeof artifact.type === "string" ? artifact.type : "unknown";
+    result[type] = [...(result[type] ?? []), artifact];
+    return result;
+  }, {});
+}
+
+function firstArtifact(artifacts?: Array<Record<string, unknown>>): Record<string, unknown> | null {
+  return artifacts?.[0] ?? null;
+}
+
+function readNumber(metadata: unknown, key: string): number | null {
+  if (!metadata || typeof metadata !== "object") {
+    return null;
+  }
+  const value = (metadata as Record<string, unknown>)[key];
+  return typeof value === "number" ? value : null;
+}
+
+function readStringArray(metadata: unknown, key: string): string[] {
+  if (!metadata || typeof metadata !== "object") {
+    return [];
+  }
+  const value = (metadata as Record<string, unknown>)[key];
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function readRiskSummary(metadata: unknown): string {
+  if (!metadata || typeof metadata !== "object") {
+    return "high 0 · medium 0 · low 0";
+  }
+  const summary = (metadata as Record<string, unknown>).summary;
+  const value = summary && typeof summary === "object" ? summary as Record<string, unknown> : {};
+  return `high ${Number(value.high ?? 0)} · medium ${Number(value.medium ?? 0)} · low ${Number(value.low ?? 0)}`;
+}
+
+function formatPercent(value: number | null): string {
+  return value === null ? "No report" : `${value}%`;
 }
 
 function groupTasksByStatus(tasks: Task[]): Record<string, number> {
